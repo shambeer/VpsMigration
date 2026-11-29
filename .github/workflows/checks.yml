@@ -30,6 +30,20 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -X utf8 scripts/qa/run.py
       - run: python -X utf8 scripts/qa/run.py --group smoke
+      - name: Show failed test logs on disposable CI runner
+        if: failure()
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          directory = Path.home() / '.vps-migration/private/qa'
+          for summary in sorted(directory.glob('*/summary.json'))[-2:]:
+              report = json.loads(summary.read_text(encoding='utf-8'))
+              for row in report.get('results', []):
+                  if row.get('status') == 'failed':
+                      log = Path(row['log'])
+                      print('FAILED:', row['id'])
+                      print(log.read_text(encoding='utf-8', errors='replace')[-16000:])
   static:
     if: github.event_name == 'workflow_dispatch' && (inputs.static_analysis || inputs.dependency_audit)
     runs-on: ubuntu-latest
