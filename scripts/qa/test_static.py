@@ -148,6 +148,25 @@ class StaticCheckTests(unittest.TestCase):
         self.assertEqual(row["args"], before)
 
 
+class DependencyCacheTests(unittest.TestCase):
+    def test_dependency_audit_uses_external_cache_without_changing_specification(self):
+        row = static.specifications('dependencies', True, True)[0]
+        original = list(row['args'])
+        responses = [
+            SimpleNamespace(returncode=0, stdout=b'', stderr=b''),
+            SimpleNamespace(returncode=0, stdout=b'{"dependencies":[]}', stderr=b''),
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with patch.object(static.subprocess, 'run', side_effect=responses) as run:
+                result = static.execute(row, Path(sys.executable), directory)
+            command = run.call_args.args[0]
+            index = command.index('--cache-dir')
+            self.assertEqual(Path(command[index + 1]), directory / 'cache-pip_audit')
+            self.assertEqual(result['status'], 'passed')
+            self.assertEqual(row['args'], original)
+
+
 class OfflineSmokeTests(unittest.TestCase):
     def test_check_cannot_open_ssh_scp_or_prompt(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "migration"))

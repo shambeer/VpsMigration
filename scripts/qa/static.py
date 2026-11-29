@@ -229,7 +229,7 @@ def execute(spec, python, directory):
     if check.returncode:
         return {"id": spec["id"], "status": "blocked", "reason": "tool_not_installed"}
     arguments = list(spec["args"])
-    if spec["module"] == "mypy":
+    if spec["module"] in ["mypy", "pip_audit"]:
         arguments += ["--cache-dir", str(directory / ("cache-" + spec["id"]))]
     temporary = directory / "tmp"
     temporary.mkdir(exist_ok=True)
