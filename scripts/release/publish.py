@@ -35,7 +35,7 @@ def public_sources():
     for name in ['assist.py', 'collect.py', 'reports.py', 'remote.py', 'README.md']:
         path = 'scripts/dev/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md']:
+    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md', 'docs/migration-audit.md']:
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     sources['scripts/storage.py'] = (ROOT / 'scripts/storage.py').read_text(encoding='utf-8')
     sources['scripts/README.md'] = (ROOT / 'scripts/README.md').read_text(encoding='utf-8')

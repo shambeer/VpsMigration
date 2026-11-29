@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import subprocess
 import tarfile
 import time
 from urllib.parse import quote
@@ -162,24 +163,34 @@ def backup(request, job):
         for name in start_order:
             if name not in running:
                 continue
-            if c.run(['docker', 'start', name], check=False).returncode:
-                failures.append(name)
-            elif name == '3dp-postgres':
-                for _attempt in range(60):
-                    ready = c.run(['docker', 'exec', name, 'sh', '-c',
-                                   'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
-                    if ready.returncode == 0:
-                        break
-                    time.sleep(1)
-                else:
+            try:
+                if c.run(['docker', 'start', name], check=False).returncode:
                     failures.append(name)
+                elif name == '3dp-postgres':
+                    for _attempt in range(60):
+                        ready = c.run(['docker', 'exec', name, 'sh', '-c',
+                                       'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
+                        if ready.returncode == 0:
+                            break
+                        time.sleep(1)
+                    else:
+                        failures.append(name)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                failures.append(name)
         if rotation is not None and '3dp-postgres' not in failures:
             encoded = base64.b64encode(rotation.encode()).decode()
-            database_sql("UPDATE setting SET value=convert_from(decode('" + encoded + "','base64'),'UTF8') WHERE key='rotation_status';")
+            try:
+                database_sql("UPDATE setting SET value=convert_from(decode('" + encoded + "','base64'),'UTF8') WHERE key='rotation_status';")
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                failures.append('3dp-rotation')
         for tag in snapshots:
-            c.run(['docker', 'image', 'rm', tag], check=False)
+            try:
+                if c.run(['docker', 'image', 'rm', tag], check=False).returncode:
+                    failures.append('snapshot-image:' + tag)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                failures.append('snapshot-image:' + tag)
         if failures:
-            raise RuntimeError('Не удалось вернуть исходные контейнеры: ' + ', '.join(failures))
+            raise RuntimeError('Не удалось завершить восстановление источника/очистку: ' + ', '.join(failures))
     result = job / 'migration-bundle.tar.gz'
     c.archive_tree(directory, result)
     c.write(job / 'backup-result.json', {'success': True, 'sha256': c.checksum(result),

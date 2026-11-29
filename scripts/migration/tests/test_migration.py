@@ -370,6 +370,83 @@ class MigrationTests(unittest.TestCase):
                 snapshot.backup({'ip': '8.8.8.8', 'domain': 'old.example.org'}, self.directory)
         self.assertIn(['docker', 'start', 'amnezia-xray'], calls)
 
+    def test_backup_restart_timeout_does_not_leave_other_source_services_unattempted(self):
+        containers = [
+            {'Id': name, 'Name': '/' + name, 'State': {'Running': running},
+             'Image': 'image-id', 'Mounts': [], 'NetworkSettings': {'Networks': {'bridge': {}}}}
+            for name, running in [('amnezia-xray', True), ('amnezia-awg2', True), ('amnezia-telemt', False)]
+        ]
+        calls = []
+        def execute(arguments, **kwargs):
+            calls.append(arguments)
+            if arguments[:2] == ['docker', 'stop']:
+                raise RuntimeError('simulated stop failure')
+            if arguments == ['docker', 'start', 'amnezia-xray']:
+                raise subprocess.TimeoutExpired(arguments, 600)
+            return SimpleNamespace(returncode=0, stdout=b'')
+        with patch.object(snapshot, 'selected', return_value=containers), \
+             patch.object(snapshot, 'host_roots', return_value=[]), \
+             patch.object(c, 'run', side_effect=execute), \
+             patch.object(c, 'api', return_value=[{'Id': item['Id']} for item in containers]), \
+             patch.object(c, 'docker_json', return_value=[{'Size': 1}]), \
+             patch.object(snapshot.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024 ** 4)):
+            with self.assertRaises(RuntimeError):
+                snapshot.backup({'ip': '8.8.8.8', 'domain': 'old.example.org'}, self.directory)
+        self.assertIn(['docker', 'start', 'amnezia-awg2'], calls)
+        self.assertNotIn(['docker', 'start', 'amnezia-telemt'], calls)
+        self.assertFalse((self.directory / 'backup-result.json').exists())
+
+    def test_backup_cleanup_attempts_remaining_images_after_timeout(self):
+        containers = [
+            {'Id': name, 'Name': '/' + name, 'State': {'Running': True},
+             'Image': 'image-id', 'Mounts': [], 'NetworkSettings': {'Networks': {'bridge': {}}}}
+            for name in ['amnezia-xray', 'amnezia-awg2']
+        ]
+        calls = []
+        def execute(arguments, **kwargs):
+            calls.append(arguments)
+            if arguments[:2] == ['docker', 'save']:
+                raise RuntimeError('simulated image save failure')
+            if arguments[:3] == ['docker', 'image', 'rm'] and 'amnezia-xray' in arguments[3]:
+                raise subprocess.TimeoutExpired(arguments, 600)
+            return SimpleNamespace(returncode=0, stdout=b'')
+        with patch.object(snapshot, 'selected', return_value=containers), \
+             patch.object(snapshot, 'host_roots', return_value=[]), \
+             patch.object(c, 'run', side_effect=execute), \
+             patch.object(c, 'api', return_value=[{'Id': item['Id']} for item in containers]), \
+             patch.object(c, 'docker_json', return_value=[{'Size': 1}]), \
+             patch.object(snapshot.shutil, 'disk_usage', return_value=SimpleNamespace(free=1024 ** 4)):
+            with self.assertRaisesRegex(RuntimeError, 'snapshot-image:'):
+                snapshot.backup({'ip': '8.8.8.8', 'domain': 'old.example.org'}, self.directory)
+        for name in ['amnezia-xray', 'amnezia-awg2']:
+            self.assertIn(['docker', 'start', name], calls)
+            self.assertIn(['docker', 'image', 'rm', 'vps-transfer/' + name + ':' + self.directory.name], calls)
+        self.assertFalse((self.directory / 'backup-result.json').exists())
+
+    def test_backup_insufficient_disk_does_not_stop_source(self):
+        container = {'Id': 'source', 'Name': '/amnezia-xray', 'State': {'Running': True},
+                     'Image': 'image-id', 'Mounts': [], 'NetworkSettings': {'Networks': {'bridge': {}}}}
+        with patch.object(snapshot, 'selected', return_value=[container]), \
+             patch.object(snapshot, 'host_roots', return_value=[]), \
+             patch.object(c, 'run', return_value=SimpleNamespace(returncode=0, stdout=b'')) as run, \
+             patch.object(c, 'api', return_value=[{'Id': 'source'}]), \
+             patch.object(c, 'docker_json', return_value=[{'Size': 1}]), \
+             patch.object(snapshot.shutil, 'disk_usage', return_value=SimpleNamespace(free=1)):
+            with self.assertRaisesRegex(RuntimeError, 'места'):
+                snapshot.backup({'ip': '8.8.8.8', 'domain': 'old.example.org'}, self.directory)
+        self.assertFalse(any(call.args[0][:2] == ['docker', 'stop'] for call in run.call_args_list))
+
+    def test_restore_existing_volume_rejects_before_loading_images_or_creating_resources(self):
+        manifest: dict[str, object] = {'volumes': {'existing-data': {}}, 'networks': {}}
+        with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
+             patch.object(c, 'run', return_value=SimpleNamespace(returncode=0)) as run, \
+             patch.object(c, 'api') as api, patch.object(c, 'safe_extract') as extract:
+            with self.assertRaisesRegex(RuntimeError, 'существует том'):
+                snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
+        run.assert_called_once_with(['docker', 'volume', 'inspect', 'existing-data'], check=False)
+        api.assert_not_called()
+        extract.assert_not_called()
+
     def test_restore_keeps_pg18_mount_and_secrets(self):
         original = {'Name': '/3dp-postgres', 'Config': {'Image': 'original',
             'Env': ['DB_PASSWORD=old.example.org', 'ALLOWED_ORIGINS=https://old.example.org']},
