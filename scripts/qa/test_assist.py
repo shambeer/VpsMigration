@@ -41,21 +41,21 @@ class ReportTests(unittest.TestCase):
     def test_report_is_private_and_contains_handoff_task(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(reports, "private_root", return_value=Path(temporary)),
+            patch.object(reports, "private_root", return_value=Path(temporary).resolve()),
         ):
             path = reports.write_report(
                 "handoff", {"task": "implement feature", "signals": []}
             )
-            self.assertTrue(path.is_relative_to(Path(temporary)))
+            self.assertTrue(path.is_relative_to(Path(temporary).resolve()))
             self.assertIn("implement feature", path.read_text(encoding="utf-8"))
             self.assertTrue(path.with_name("details.json").is_file())
 
     def test_relative_private_pointer_is_rejected(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(reports, "ROOT", Path(temporary)),
+            patch.object(reports, "ROOT", Path(temporary).resolve()),
         ):
-            (Path(temporary) / ".private-root").write_text("relative")
+            (Path(temporary).resolve() / ".private-root").write_text("relative")
             with self.assertRaises(ValueError):
                 reports.private_root()
 
@@ -103,10 +103,10 @@ class CollectionTests(unittest.TestCase):
     def test_invalid_newer_qa_is_not_silently_hidden(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(collect, "private_root", return_value=Path(temporary)),
+            patch.object(collect, "private_root", return_value=Path(temporary).resolve()),
         ):
-            old = Path(temporary) / "qa/old/summary.json"
-            new = Path(temporary) / "qa/new/summary.json"
+            old = Path(temporary).resolve() / "qa/old/summary.json"
+            new = Path(temporary).resolve() / "qa/new/summary.json"
             for p in [old, new]:
                 p.parent.mkdir(parents=True)
             old.write_text(json.dumps({"success": True}))
@@ -121,17 +121,17 @@ class CollectionTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temporary,
             patch.object(
-                collect, "private_root", return_value=Path(temporary) / "private"
+                collect, "private_root", return_value=Path(temporary).resolve() / "private"
             ),
         ):
             with self.assertRaises(ValueError):
-                collect.log_signals(Path(temporary) / "outside.json")
+                collect.log_signals(Path(temporary).resolve() / "outside.json")
 
     def test_log_path_cannot_escape_private_root(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "private"
+            root = Path(temporary).resolve() / "private"
             root.mkdir()
-            outside = Path(temporary) / "outside.log"
+            outside = Path(temporary).resolve() / "outside.log"
             outside.write_text("ERROR sensitive-outside")
             summary = root / "summary.json"
             summary.write_text(
@@ -146,7 +146,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_only_failed_logs_are_read_and_excerpts_are_bounded(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             log = root / "failed.log"
             log.write_text(("ERROR fixture\n" * 100), encoding="utf-8")
             summary = root / "summary.json"
@@ -167,7 +167,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_nested_analyzer_result_is_extracted_without_extra_fields(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             log = root / "analysis.log"
             log.write_text(
                 json.dumps(
@@ -197,7 +197,7 @@ class CollectionTests(unittest.TestCase):
 
     def test_large_binary_log_uses_tail_and_replaces_bad_encoding(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             log = root / "bad.log"
             log.write_bytes(b"x" * (300 * 1024) + b"\nERROR final \xff\n")
             summary = root / "summary.json"
@@ -215,7 +215,7 @@ class RemoteCollectionTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.key = self.root / "key"
         self.key.write_text("not-a-real-key")
         self.known = self.root / "known"
@@ -337,7 +337,7 @@ class AssistCliTests(unittest.TestCase):
     def test_handoff_prints_one_json_and_writes_details(self):
         with (
             tempfile.TemporaryDirectory() as temporary,
-            patch.object(reports, "private_root", return_value=Path(temporary)),
+            patch.object(reports, "private_root", return_value=Path(temporary).resolve()),
             patch.object(sys, "argv", ["assist.py", "handoff", "--task", "next task"]),
             patch.object(
                 collect,
@@ -360,7 +360,7 @@ class ExternalStorageTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.home = Path(self.temporary.name)
+        self.home = Path(self.temporary.name).resolve()
         self.root = self.home / "checkout"
         self.root.mkdir()
         self.storage = __import__("storage")
