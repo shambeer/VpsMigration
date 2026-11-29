@@ -17,7 +17,7 @@ LEGACY_PATHS = {'scripts/migration/' + name for name in [
 
 
 def public_sources():
-    sources = {'README.md': (ROOT / 'scripts/migration/PUBLIC_README.md').read_text(encoding='utf-8'),
+    sources = {'README.md': (ROOT / 'README.md').read_text(encoding='utf-8'),
                '.gitignore': (ROOT / '.gitignore').read_text(encoding='utf-8')}
     package = ROOT / 'scripts/migration/vps_migration'
     packaged = sorted(path.relative_to(ROOT / 'scripts/migration').as_posix() for path in package.rglob('*.py'))
