@@ -4,7 +4,7 @@ import base64
 import datetime
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
@@ -198,10 +198,80 @@ def backup(request, job):
     return result
 
 
+def validate_manifest(manifest):
+    if not isinstance(manifest, dict):
+        raise RuntimeError('Некорректный manifest')
+    if type(manifest.get('format')) is not int or manifest['format'] != 1:
+        raise RuntimeError('Неподдерживаемый формат manifest')
+    if manifest.get('architecture') != platform.machine():
+        raise RuntimeError('Архитектура копии не совпадает с сервером')
+    if type(manifest.get('required_unpacked_bytes')) is not int or manifest['required_unpacked_bytes'] < 0:
+        raise RuntimeError('Некорректный размер данных в manifest')
+    for field in ['volumes', 'networks', 'snapshot_images']:
+        if not isinstance(manifest.get(field), dict):
+            raise RuntimeError('Некорректный раздел manifest: ' + field)
+    containers = manifest.get('containers')
+    if not isinstance(containers, list) or any(not isinstance(item, dict) for item in containers):
+        raise RuntimeError('Некорректный список контейнеров')
+    names = []
+    for item in containers:
+        if not isinstance(item.get('Name'), str) or not item['Name'].startswith('/'):
+            raise RuntimeError('Некорректное имя контейнера')
+        names.append(item['Name'][1:])
+        for field, expected in [('Config', dict), ('HostConfig', dict), ('Mounts', list), ('NetworkSettings', dict)]:
+            if not isinstance(item.get(field), expected):
+                raise RuntimeError('Неполный контейнер в manifest: ' + field)
+    required = {'amnezia-awg2', 'amnezia-xray', 'amnezia-telemt', '3x-ui', '3dp-postgres', '3dp-backend', '3dp-frontend'}
+    if len(names) != len(set(names)) or not required.issubset(names) or not set(names).issubset(c.CONTAINERS):
+        raise RuntimeError('Неполный, повторный или неподдерживаемый набор контейнеров')
+    if set(manifest['snapshot_images']) != set(names) or any(
+            not isinstance(value, str) or not value for value in manifest['snapshot_images'].values()):
+        raise RuntimeError('Неполный список образов')
+    for field in ['volumes', 'networks']:
+        if any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name)
+               or not isinstance(value, dict) for name, value in manifest[field].items()):
+            raise RuntimeError('Некорректные имена ресурсов manifest')
+    for network in manifest['networks'].values():
+        if type(network.get('Internal')) is not bool or not isinstance(network.get('IPAM'), dict):
+            raise RuntimeError('Некорректная сеть в manifest')
+    if not isinstance(manifest.get('source_ip'), str) or not isinstance(manifest.get('source_domain'), str):
+        raise RuntimeError('Некорректный адрес источника в manifest')
+    try:
+        c.validate_ip(manifest['source_ip'])
+        c.validate_domain(manifest['source_domain'])
+    except (KeyError, ValueError, TypeError) as error:
+        raise RuntimeError('Некорректный адрес источника в manifest') from error
+    roots = manifest.get('host_roots')
+    if not isinstance(roots, list) or any(not isinstance(name, str) for name in roots):
+        raise RuntimeError('Некорректные пути manifest')
+    if len(roots) != len(set(roots)):
+        raise RuntimeError('Повторные пути manifest')
+    paths = [PurePosixPath(name) for name in roots]
+    if len(paths) != len(set(paths)):
+        raise RuntimeError('Пути manifest имеют совпадающие назначения')
+    for path in paths:
+        if not path.is_absolute() or '..' in path.parts or str(path) in ['/', '/root']:
+            raise RuntimeError('Опасный путь manifest')
+        if path.is_relative_to('/root/.ssh') or not any(path.is_relative_to(base)
+                for base in ['/opt', '/root', '/srv', '/etc/letsencrypt', '/var/lib']):
+            raise RuntimeError('Недопустимый путь manifest')
+        if any(path != other and path.is_relative_to(other) for other in paths):
+            raise RuntimeError('Пересекающиеся пути manifest')
+
+
+def reject_restore_links(target):
+    for parent in [target, *target.parents]:
+        if parent.is_symlink() or getattr(parent, 'is_junction', lambda: False)():
+            raise RuntimeError('Ссылка в пути восстановления запрещена')
+
+
 def load_bundle(path, job):
     destination = job / 'restored-bundle'
     c.safe_extract(path, destination)
     checksums = json.loads((destination / 'checksums.json').read_text())
+    if not isinstance(checksums, dict) or any(not isinstance(name, str) or not isinstance(digest, str)
+            or not re.fullmatch('[0-9a-f]{64}', digest) for name, digest in checksums.items()):
+        raise RuntimeError('Некорректный список контрольных сумм')
     actual_files = {path.relative_to(destination).as_posix() for path in destination.rglob('*')
                     if path.is_file() and path.name != 'checksums.json'}
     if set(checksums) != actual_files or not {'images.tar', 'host.tar.gz', 'manifest.json'}.issubset(actual_files):
@@ -211,20 +281,17 @@ def load_bundle(path, job):
         if not target.is_relative_to(destination.resolve()) or not target.is_file() or c.checksum(target) != digest:
             raise RuntimeError('Резервная копия повреждена или содержит опасный путь')
     manifest = json.loads((destination / 'manifest.json').read_text())
-    if manifest['format'] != 1 or manifest['architecture'] != platform.machine():
-        raise RuntimeError('Формат копии или архитектура не совпадает с целевым сервером')
-    names = {item['Name'].lstrip('/') for item in manifest['containers']}
-    required = {'amnezia-awg2', 'amnezia-xray', 'amnezia-telemt', '3x-ui', '3dp-postgres', '3dp-backend', '3dp-frontend'}
-    if not required.issubset(names) or not names.issubset(set(c.CONTAINERS)):
-        raise RuntimeError('В копии отсутствует основной набор или есть неподдерживаемые контейнеры')
-    if set(manifest['snapshot_images']) != {item['Name'].lstrip('/') for item in manifest['containers']}:
-        raise RuntimeError('Неполный список образов')
+    validate_manifest(manifest)
+    if any('volumes/' + name + '.tar.gz' not in actual_files for name in manifest['volumes']):
+        raise RuntimeError('В копии отсутствует архив тома')
     if shutil.disk_usage(destination).free < manifest['required_unpacked_bytes'] * 1.3 + 1024 ** 3:
         raise RuntimeError('Недостаточно диска для распаковки образов и данных')
     return destination, manifest
 
 
 def restore(path, job):
+    if (job / 'restore-progress.json').exists():
+        raise RuntimeError('Restore уже начинался; сначала проверьте restore-progress.json и состояние цели')
     directory, manifest = load_bundle(path, job)
     volumes = c.api('GET', '/volumes')
     networks = c.api('GET', '/networks')
@@ -250,7 +317,13 @@ def restore(path, job):
             raise RuntimeError('Опасный путь восстановления')
         if not any(target.is_relative_to(Path(base)) for base in ['/opt', '/root', '/srv', '/etc/letsencrypt', '/var/lib']):
             raise RuntimeError('Недопустимый путь восстановления')
+        reject_restore_links(target)
+        source = host_stage / name.lstrip('/')
+        if not source.exists() or source.is_symlink():
+            raise RuntimeError('В архиве отсутствует обычный путь восстановления: ' + name)
         if str(target) == '/etc/letsencrypt' and target.exists():
+            if not target.is_dir():
+                raise RuntimeError('Путь ACME не является каталогом')
             if any(target.rglob('*.pem')):
                 raise RuntimeError('На целевом сервере уже есть TLS-ключи или сертификаты')
             if (job / 'os-letsencrypt-before').exists():
@@ -259,23 +332,39 @@ def restore(path, job):
             continue
         if target.exists() and (not target.is_dir() or any(target.iterdir())):
             raise RuntimeError('Восстановление не перезаписывает существующий путь: ' + name)
+    progress: dict[str, Any] = {'stage': 'prepared', 'created': [], 'complete': False}
+    def stage(name):
+        progress['stage'] = name
+        c.write(job / 'restore-progress.json', progress)
+    stage('load-images')
     c.run(['docker', 'load', '-i', str(directory / 'images.tar')], timeout=3600)
     for name, original in manifest['networks'].items():
+        stage('create-network:' + name)
         c.api('POST', '/networks/create', {'Name': name, 'Driver': 'bridge', 'Internal': original['Internal'],
               'EnableIPv6': original.get('EnableIPv6', False), 'IPAM': original['IPAM'],
               'Options': original.get('Options', {}), 'Labels': {'vps-migration': job.name}})
+        progress['created'].append('network:' + name)
+        stage('network-created:' + name)
     for name in manifest['volumes']:
+        stage('create-volume:' + name)
         volume = c.api('POST', '/volumes/create', {'Name': name, 'Labels': {'vps-migration': job.name}})
+        progress['created'].append('volume:' + name)
+        stage('extract-volume:' + name)
         c.safe_extract(directory / 'volumes' / (name + '.tar.gz'), volume['Mountpoint'])
+    stage('restore-host-paths')
     if letsencrypt_backup:
+        reject_restore_links(Path('/etc/letsencrypt'))
         shutil.move('/etc/letsencrypt', str(job / 'os-letsencrypt-before'))
     for name in manifest['host_roots']:
         source = host_stage / name.lstrip('/')
         target = Path(name)
+        reject_restore_links(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             target.rmdir()
         shutil.move(str(source), str(target))
+    progress['complete'] = True
+    stage('complete')
     return manifest
 
 

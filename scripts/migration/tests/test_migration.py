@@ -467,6 +467,10 @@ class MigrationTests(unittest.TestCase):
         acme.is_relative_to.side_effect = lambda base: str(base).replace('\\', '/').endswith('/etc/letsencrypt')
         acme.exists.return_value = True
         acme.rglob.return_value = []
+        acme.is_symlink.return_value = False
+        acme.is_junction.return_value = False
+        acme.parents = []
+        (self.directory / 'host-stage/etc/letsencrypt').mkdir(parents=True)
         manifest: dict[str, object] = {'volumes': {}, 'networks': {},
                                       'host_roots': ['/etc/letsencrypt', 'relative-invalid']}
         actual_path = Path
