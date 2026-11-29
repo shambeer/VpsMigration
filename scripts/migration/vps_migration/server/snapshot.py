@@ -226,14 +226,24 @@ def load_bundle(path, job):
 
 def restore(path, job):
     directory, manifest = load_bundle(path, job)
+    volumes = c.api('GET', '/volumes')
+    networks = c.api('GET', '/networks')
+    if (not isinstance(volumes, dict) or not isinstance(volumes.get('Volumes'), (list, type(None)))
+            or not isinstance(networks, list)):
+        raise RuntimeError('Некорректный ответ Docker при проверке цели')
+    existing_volumes = volumes.get('Volumes') or []
+    if any(not isinstance(item, dict) or not isinstance(item.get('Name'), str)
+           for item in [*existing_volumes, *networks]):
+        raise RuntimeError('Некорректный список ресурсов Docker')
     for name in manifest['volumes']:
-        if c.run(['docker', 'volume', 'inspect', name], check=False).returncode == 0:
+        if any(item['Name'] == name for item in existing_volumes):
             raise RuntimeError('На целевом сервере уже существует том: ' + name)
     for name in manifest['networks']:
-        if c.run(['docker', 'network', 'inspect', name], check=False).returncode == 0:
+        if any(item['Name'] == name for item in networks):
             raise RuntimeError('На целевом сервере уже существует сеть: ' + name)
     host_stage = job / 'host-stage'
     c.safe_extract(directory / 'host.tar.gz', host_stage)
+    letsencrypt_backup = False
     for name in manifest['host_roots']:
         target = Path(name)
         if not target.is_absolute() or '..' in target.parts or target == Path('/root') or target.is_relative_to(Path('/root/.ssh')):
@@ -243,7 +253,10 @@ def restore(path, job):
         if str(target) == '/etc/letsencrypt' and target.exists():
             if any(target.rglob('*.pem')):
                 raise RuntimeError('На целевом сервере уже есть TLS-ключи или сертификаты')
-            shutil.move(str(target), str(job / 'os-letsencrypt-before'))
+            if (job / 'os-letsencrypt-before').exists():
+                raise RuntimeError('Каталог сохранения прежнего ACME уже занят')
+            letsencrypt_backup = True
+            continue
         if target.exists() and (not target.is_dir() or any(target.iterdir())):
             raise RuntimeError('Восстановление не перезаписывает существующий путь: ' + name)
     c.run(['docker', 'load', '-i', str(directory / 'images.tar')], timeout=3600)
@@ -254,6 +267,8 @@ def restore(path, job):
     for name in manifest['volumes']:
         volume = c.api('POST', '/volumes/create', {'Name': name, 'Labels': {'vps-migration': job.name}})
         c.safe_extract(directory / 'volumes' / (name + '.tar.gz'), volume['Mountpoint'])
+    if letsencrypt_backup:
+        shutil.move('/etc/letsencrypt', str(job / 'os-letsencrypt-before'))
     for name in manifest['host_roots']:
         source = host_stage / name.lstrip('/')
         target = Path(name)

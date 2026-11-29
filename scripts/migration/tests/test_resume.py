@@ -55,6 +55,36 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(resumed.step('download', effect), 'complete')
             effect.assert_called_once()
 
+    def test_uncertain_remote_action_is_not_repeated_after_completion_write_failure(self):
+        original = session.Session()
+        effect = Mock(return_value='remote result')
+        with session.active(original):
+            original.attach(self.directory)
+            actual_write = c.write
+            def write(path, content):
+                if content['steps'].get('dangerous', {}).get('done'):
+                    raise OSError('simulated disk failure')
+                return actual_write(path, content)
+            with patch.object(c, 'write', side_effect=write):
+                with self.assertRaises(OSError):
+                    original.step('dangerous', effect, replay_safe=False)
+            with self.assertRaisesRegex(RuntimeError, 'повтор запрещён'):
+                original.step('dangerous', effect, replay_safe=False)
+        resumed = session.Session(self.directory / 'session.json')
+        with session.active(resumed), self.assertRaisesRegex(RuntimeError, 'повтор запрещён'):
+            resumed.step('dangerous', effect, replay_safe=False)
+        effect.assert_called_once()
+
+    def test_remote_action_is_not_executed_if_pending_cannot_be_saved(self):
+        original = session.Session()
+        effect = Mock()
+        with session.active(original):
+            original.attach(self.directory)
+            with patch.object(original, 'save', side_effect=OSError('disk unavailable')):
+                with self.assertRaises(OSError):
+                    original.step('dangerous', effect, replay_safe=False)
+        effect.assert_not_called()
+
     def test_wrong_version_and_changed_questions_are_refused(self):
         original = session.Session()
         original.prompt('server', None, lambda *args: 'one')

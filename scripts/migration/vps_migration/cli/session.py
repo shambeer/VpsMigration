@@ -106,17 +106,27 @@ class Session:
         self.save()
         return value
 
-    def step(self, key, execute):
+    def step(self, key, execute, replay_safe=True):
         row = self.state['steps'].get(key)
         if row and row.get('done'):
             if row['start'] != self.cursor:
                 raise RuntimeError('Нарушен порядок контрольных точек операции: ' + key)
             self.cursor = row['end']
             return row.get('value')
+        if row and row.get('pending'):
+            raise RuntimeError('Состояние действия неопределённо; автоматический повтор запрещён: ' + key)
         start = self.cursor
+        if not replay_safe:
+            self.state['steps'][key] = {'pending': True, 'start': start}
+            self.save()
         value = execute()
         self.state['steps'][key] = {'done': True, 'start': start, 'end': self.cursor, 'value': value}
-        self.save()
+        try:
+            self.save()
+        except OSError:
+            if not replay_safe:
+                self.state['steps'][key] = {'pending': True, 'start': start}
+            raise
         return value
 
     def recovery_command(self):
@@ -142,7 +152,7 @@ def active(session):
         ACTIVE = previous
 
 
-def checkpoint(key, execute):
+def checkpoint(key, execute, replay_safe=True):
     if ACTIVE:
-        return ACTIVE.step(key, execute)
+        return ACTIVE.step(key, execute, replay_safe=replay_safe)
     return execute()

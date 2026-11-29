@@ -224,7 +224,7 @@ def action(remote, job, name):
     if name in ['harden', 'commit-ssh', 'maintenance-check']:
         return action_command(remote, job, name)
     return session.checkpoint('action:' + remote.address + ':' + job + ':' + name,
-                              lambda: action_command(remote, job, name))
+                              lambda: action_command(remote, job, name), replay_safe=False)
 
 
 def action_command(remote, job, name):

@@ -439,13 +439,46 @@ class MigrationTests(unittest.TestCase):
     def test_restore_existing_volume_rejects_before_loading_images_or_creating_resources(self):
         manifest: dict[str, object] = {'volumes': {'existing-data': {}}, 'networks': {}}
         with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
-             patch.object(c, 'run', return_value=SimpleNamespace(returncode=0)) as run, \
-             patch.object(c, 'api') as api, patch.object(c, 'safe_extract') as extract:
+             patch.object(c, 'run') as run, \
+             patch.object(c, 'api', side_effect=[{'Volumes': [{'Name': 'existing-data'}]}, []]) as api, \
+             patch.object(c, 'safe_extract') as extract:
             with self.assertRaisesRegex(RuntimeError, 'существует том'):
                 snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
-        run.assert_called_once_with(['docker', 'volume', 'inspect', 'existing-data'], check=False)
-        api.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual(api.call_count, 2)
         extract.assert_not_called()
+
+    def test_restore_docker_failure_is_not_treated_as_missing_resources(self):
+        manifest: dict[str, object] = {'volumes': {}, 'networks': {}}
+        with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
+             patch.object(c, 'api', side_effect=RuntimeError('Docker unavailable')), \
+             patch.object(c, 'run') as run, patch.object(c, 'safe_extract') as extract:
+            with self.assertRaisesRegex(RuntimeError, 'Docker unavailable'):
+                snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
+        run.assert_not_called()
+        extract.assert_not_called()
+
+    def test_restore_checks_all_paths_before_moving_acme_directory(self):
+        from unittest.mock import MagicMock
+        acme = MagicMock()
+        acme.configure_mock(**{'__str__.return_value': '/etc/letsencrypt'})
+        acme.is_absolute.return_value = True
+        acme.parts = ('/', 'etc', 'letsencrypt')
+        acme.is_relative_to.side_effect = lambda base: str(base).replace('\\', '/').endswith('/etc/letsencrypt')
+        acme.exists.return_value = True
+        acme.rglob.return_value = []
+        manifest: dict[str, object] = {'volumes': {}, 'networks': {},
+                                      'host_roots': ['/etc/letsencrypt', 'relative-invalid']}
+        actual_path = Path
+        with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
+             patch.object(snapshot, 'Path', side_effect=lambda value: acme if value == '/etc/letsencrypt' else actual_path(value)), \
+             patch.object(c, 'api', side_effect=[{'Volumes': []}, []]), \
+             patch.object(c, 'safe_extract'), patch.object(c, 'run') as run, \
+             patch.object(snapshot.shutil, 'move') as move:
+            with self.assertRaisesRegex(RuntimeError, 'путь восстановления'):
+                snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
+        move.assert_not_called()
+        run.assert_not_called()
 
     def test_restore_keeps_pg18_mount_and_secrets(self):
         original = {'Name': '/3dp-postgres', 'Config': {'Image': 'original',
