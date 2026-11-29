@@ -1,6 +1,8 @@
 from typing import Any
 from support import runtime_root
 import json
+import base64
+import tarfile
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vps_migration.core import common as c
 from vps_migration.server import relay, worker
+from vps_migration.server.selfsteal_features import substore
 from vps_migration.server.maintenance import apt as system_apt
 
 
@@ -23,6 +26,47 @@ class SecurityTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_sql_text_keeps_injection_payload_inside_base64_literal(self):
+        payload = "'; DROP TABLE setting; --\nПривет\\value"
+        expression = worker.sql_text(payload)
+        self.assertTrue(expression.startswith("convert_from(decode('"))
+        self.assertTrue(expression.endswith("','base64'),'UTF8')"))
+        encoded = expression.split("'")[1]
+        self.assertEqual(base64.b64decode(encoded, validate=True).decode(), payload)
+        self.assertNotIn('DROP TABLE', expression)
+        self.assertEqual(expression.count("'"), 6)
+
+    def test_sql_identifier_cannot_close_quoted_name(self):
+        self.assertEqual(worker.identifier('node";DROP TABLE setting;--'),
+                         '"node"";DROP TABLE setting;--"')
+
+    def test_archive_special_files_and_escaping_hardlinks_are_rejected(self):
+        for kind in [tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE, tarfile.LNKTYPE]:
+            with self.subTest(kind=kind):
+                archive = self.directory / ('unsafe-' + kind.decode() + '.tar')
+                member = tarfile.TarInfo('entry')
+                member.type = kind
+                member.linkname = '../../outside'
+                with tarfile.open(archive, 'w') as output:
+                    output.addfile(member)
+                with self.assertRaises((ValueError, tarfile.FilterError, KeyError)):
+                    c.safe_extract(archive, self.directory / 'out')
+                self.assertFalse((self.directory.parent / 'outside').exists())
+
+    def test_substore_checksum_failure_preserves_existing_file(self):
+        destination = self.directory / 'download.js'
+        destination.write_bytes(b'previous verified content')
+        with patch.object(substore.urllib.request, 'urlopen') as opening:
+            opening.return_value.__enter__.return_value.read.return_value = b'changed content'
+            with self.assertRaises(RuntimeError):
+                substore.download(substore.BACKEND_URL, substore.BACKEND_SHA, destination)
+        self.assertEqual(destination.read_bytes(), b'previous verified content')
+
+    def test_subprocess_keeps_shell_metacharacters_as_plain_argument(self):
+        payload = '$(echo injected); & | > < `echo test`'
+        process = c.run([sys.executable, '-c', 'import sys;sys.stdout.write(sys.argv[1])', payload])
+        self.assertEqual(process.stdout.decode(), payload)
 
     def test_real_relay_result_allows_hardening_and_verified_commit(self):
         job = self.directory / 'job'
