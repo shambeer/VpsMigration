@@ -1,0 +1,21 @@
+repos:
+  - repo: local
+    hooks:
+      - id: public-audit
+        name: Public paths and documentation
+        entry: python -X utf8 scripts/qa/run.py --group docs
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: ruff-mypy
+        name: Ruff and Mypy without automatic fixes
+        entry: python -X utf8 scripts/qa/static.py --group lint
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: bandit
+        name: Bandit without skipped findings
+        entry: python -X utf8 scripts/qa/static.py --group security
+        language: system
+        pass_filenames: false
+        always_run: true

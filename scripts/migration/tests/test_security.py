@@ -1,3 +1,4 @@
+from typing import Any
 from support import runtime_root
 import json
 from pathlib import Path
@@ -69,7 +70,8 @@ class SecurityTests(unittest.TestCase):
         for mode, expected, other in [('relay', 'relay-result.json', 'deploy-result.json'),
                                       ('fresh', 'deploy-result.json', 'relay-result.json'),
                                       ('restore', 'deploy-result.json', 'relay-result.json')]:
-            for index, data in enumerate([None, {'success': False}, {'success': 'true'}, [], 'broken-json']):
+            cases: list[Any] = [None, {'success': False}, {'success': 'true'}, [], 'broken-json']
+            for index, data in enumerate(cases):
                 with self.subTest(mode=mode, data=data):
                     job = self.directory / (mode + '-' + str(index))
                     job.mkdir()

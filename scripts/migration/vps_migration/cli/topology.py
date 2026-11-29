@@ -30,11 +30,15 @@ def bundle_settings(path, scheme):
         member = archive.getmember('manifest.json')
         if not member.isfile() or member.size > 16 * 1024 ** 2:
             raise ValueError('Недопустимый манифест копии')
-        with archive.extractfile(member) as source:
+        extracted = archive.extractfile(member)
+        if extracted is None:
+            raise ValueError('Манифест не является читаемым файлом')
+        with extracted as source:
             manifest = json.load(source)
     if manifest.get('format') != 1:
         raise ValueError('Поддерживается полная копия формата 1')
-    tcp, udp = set(), set()
+    tcp: set[int] = set()
+    udp: set[int] = set()
     private_ports = set()
     preferred_port = 8443
     preferred_reality = 8444
@@ -66,13 +70,13 @@ def bundle_settings(path, scheme):
                     continue
                 (tcp if inside.endswith('/tcp') else udp).add(port)
     occupied = tcp | udp | private_ports
-    port = next((value for value in [preferred_port, *range(8443, 8544)] if value not in occupied and value != 443), None)
-    if port is None:
+    selected_port = next((value for value in [preferred_port, *range(8443, 8544)] if value not in occupied and value != 443), None)
+    if selected_port is None:
         raise ValueError('Не найден свободный порт для новых способов в диапазоне 8443–8543')
-    reality = next((value for value in [preferred_reality, *range(8443, 8544)] if value not in occupied and value != port and value != 443), None)
+    reality = next((value for value in [preferred_reality, *range(8443, 8544)] if value not in occupied and value != selected_port and value != 443), None)
     if reality is None:
         raise ValueError('Не найден отдельный свободный порт REALITY')
-    return {'self_steal': self_steal, 'selfsteal_port': port, 'selfsteal_reality_port': reality, 'restore_shared_edge': has_selfsteal, 'has_selfsteal_http': has_site_http,
+    return {'self_steal': self_steal, 'selfsteal_port': selected_port, 'selfsteal_reality_port': reality, 'restore_shared_edge': has_selfsteal, 'has_selfsteal_http': has_site_http,
             'extra_tcp_ports': sorted(tcp), 'extra_udp_ports': sorted(udp), 'reserved_binding_ports': sorted(occupied)}
 
 

@@ -4,7 +4,6 @@ import hashlib
 import http.client
 import ipaddress
 import json
-import os
 from pathlib import Path
 import re
 import secrets
@@ -18,7 +17,13 @@ CONTAINERS = ['amnezia-awg2', 'amnezia-xray', 'amnezia-telemt', '3x-ui',
               'vpn-openvpn', 'vpn-shadowsocks', 'vpn-hysteria2', 'vpn-edge',
               'vpn-selfsteal-xray', 'vpn-selfsteal-site', 'vpn-selfsteal-hysteria2', 'vpn-sub-store']
 ROOT = Path('/opt/vps-stack')
-JOB = None
+JOB: Path | None = None
+
+
+def job_directory() -> Path:
+    if JOB is None:
+        raise RuntimeError('Рабочий каталог операции не инициализирован')
+    return JOB
 
 
 def validate_ip(value):
@@ -147,7 +152,7 @@ def run(arguments, content=None, timeout=600, check=True):
                              stderr=subprocess.PIPE, timeout=timeout)
     if check and process.returncode:
         if JOB:
-            write(JOB / 'last-command-error.log', process.stdout + process.stderr)
+            write(job_directory() / 'last-command-error.log', process.stdout + process.stderr)
         raise RuntimeError('Команда завершилась ошибкой; подробности в приватном last-command-error.log')
     return process
 
@@ -168,7 +173,7 @@ def api(method, path, payload=None):
         result = response.read()
         if response.status >= 400:
             if JOB:
-                write(JOB / 'docker-error.json', result)
+                write(job_directory() / 'docker-error.json', result)
             raise RuntimeError('Docker API отказал; подробности в приватном docker-error.json')
         return json.loads(result) if result else None
     finally:
@@ -191,7 +196,12 @@ def safe_extract(archive, destination):
             if member.isdev() or member.isfifo():
                 raise ValueError('Специальные файлы в архиве запрещены')
             filtered = tarfile.data_filter(member, directory)
-            return filtered.replace(uid=member.uid, gid=member.gid, uname=None, gname=None)
+            if filtered is None:
+                raise ValueError('Фильтр архива отклонил файл')
+            result = filtered.replace(uid=member.uid, gid=member.gid)
+            result.uname = ''
+            result.gname = ''
+            return result
         source.extractall(destination, filter=checked)
 
 

@@ -8,11 +8,12 @@ import urllib.error
 
 from github_api import api, credentials
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from storage import private_root as resolve_private_root
+
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE_NAMES = ['build_portable.py', 'migrate.py', 'remote.py', 'deploy.ps1', 'deploy.sh',
-                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/support.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
+                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/support.py', 'tests/test_ssh.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
 LEGACY_PATHS = {'scripts/migration/' + name for name in [
     'common.py', 'console.py', 'topology.py', 'relay.py', 'selfsteal.py', 'stack.py', 'snapshot.py',
     'portable.py', 'run.ps1.in', 'run.sh.in']}
@@ -28,11 +29,13 @@ def public_sources():
     for name in SOURCE_NAMES + packaged:
         path = 'scripts/migration/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for name in ['run.py', 'audit.py', 'test_runner.py', 'test_contracts.py', 'test_deep_contracts.py', 'test_assist.py', 'README.md', 'release.example.json']:
+    for name in ['run.py', 'audit.py', 'test_runner.py', 'test_contracts.py', 'test_deep_contracts.py', 'test_assist.py', 'test_launchers.py', 'static.py', 'smoke.py', 'test_static.py', 'test_github_api.py', 'README.md', 'release.example.json']:
         path = 'scripts/qa/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     for name in ['assist.py', 'collect.py', 'reports.py', 'remote.py', 'README.md']:
         path = 'scripts/dev/' + name
+        sources[path] = (ROOT / path).read_text(encoding='utf-8')
+    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md']:
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     sources['scripts/storage.py'] = (ROOT / 'scripts/storage.py').read_text(encoding='utf-8')
     sources['scripts/README.md'] = (ROOT / 'scripts/README.md').read_text(encoding='utf-8')

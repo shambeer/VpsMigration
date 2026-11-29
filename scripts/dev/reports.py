@@ -6,11 +6,12 @@ import sys
 import uuid
 
 
-ROOT = Path(__file__).resolve().parents[2]
 
 
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from storage import private_root as resolve_private_root
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def private_root():
@@ -62,6 +63,9 @@ def write_report(action, details):
         for row in details['findings'][:10]:
             lines.append('- ' + str(row.get('id')) + ': ' + str(row.get('reason')))
             lines.extend('  ' + line[:220] for line in row.get('excerpts', [])[-3:])
+            for nested in row.get('nested_problems', [])[:10]:
+                lines.append('  ' + str(nested.get('id')) + ': ' + str(nested.get('status'))
+                             + ', count=' + str(nested.get('count')) + ', reason=' + str(nested.get('reason')))
     if 'services' in details:
         lines += ['', '## Службы', '', json.dumps(details['services'], ensure_ascii=False),
                   'Контейнеров: ' + str(len(details['containers']))]

@@ -2,7 +2,6 @@ import copy
 import json
 import os
 import re
-from pathlib import Path
 import secrets
 import shutil
 import tarfile
@@ -46,10 +45,10 @@ def content(request):
     directory = site / 'content'
     directory.mkdir(exist_ok=True)
     if request.get('site_sha256'):
-        archive = c.JOB / 'site-content.tar.gz'
+        archive = c.job_directory() / 'site-content.tar.gz'
         if c.checksum(archive) != request['site_sha256']:
             raise RuntimeError('Контрольная сумма своего сайта не совпала')
-        staging = c.JOB / 'site-staging'
+        staging = c.job_directory() / 'site-staging'
         if staging.exists():
             raise RuntimeError('Папка подготовки сайта уже существует')
         c.safe_extract(archive, staging)
@@ -117,7 +116,6 @@ def xray_binary():
 
 
 def install(request):
-    from vps_migration.server import selfsteal
     options = validate(request.get('selfsteal_options'))
     binary = xray_binary()
     state_path = c.ROOT / 'config/selfsteal-features/state.json'
@@ -130,7 +128,7 @@ def install(request):
         state = {'private_key': private, 'public_key': public, 'short_id': secrets.token_hex(8),
                  'warp_path': options.get('warp_path', '/' + secrets.token_hex(12)),
                  'session_id_table': options['xhttp'].get('sessionIDTable', secrets.token_hex(4) + '............')}
-    backup = c.JOB / 'selfsteal-before-features.tar.gz'
+    backup = c.job_directory() / 'selfsteal-before-features.tar.gz'
     if not backup.exists():
         with tarfile.open(backup, 'w:gz', dereference=False) as archive:
             for name in ['selfsteal-xray', 'selfsteal-site', 'selfsteal-edge', 'selfsteal-features']:
@@ -144,14 +142,14 @@ def install(request):
     original = target.read_bytes()
     original_site = c.ROOT / 'config/selfsteal-site/server.conf'
     site_before = original_site.read_text()
-    c.write(c.JOB / 'progress.json', {'stage': 'Проверка новых транспортов до регистрации WARP'})
+    c.write(c.job_directory() / 'progress.json', {'stage': 'Проверка новых транспортов до регистрации WARP'})
     placeholder = {'tag': 'selfsteal-warp-out', 'protocol': 'blackhole'} if options['warp'] else None
     config = enhance(json.loads(original), state, options, placeholder)
     candidate = target.with_name('server.next.json')
     c.write(candidate, config)
     c.run(['docker', 'exec', 'vpn-selfsteal-xray', binary, 'run', '-test', '-c', '/etc/vpn/server.next.json'])
     if options['warp']:
-        c.write(c.JOB / 'progress.json', {'stage': 'Регистрация или восстановление отдельного выхода WARP'})
+        c.write(c.job_directory() / 'progress.json', {'stage': 'Регистрация или восстановление отдельного выхода WARP'})
         registered = warp.register(request)
         config['outbounds'] = [registered if item.get('tag') == 'selfsteal-warp-out' else item for item in config['outbounds']]
         c.write(candidate, config)

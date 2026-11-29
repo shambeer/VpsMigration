@@ -126,15 +126,16 @@ class ResumeTests(unittest.TestCase):
                 if interrupted == 'relay':
                     offset = answers.index('WARP 8.8.8.8')
                     answers[offset - 1:offset + 1] = ['2']
-                created, finished = [], set()
+                created: list[str] = []
+                finished: set[str] = set()
                 disconnected = False
-                def prepare(host, request, output):
+                def prepare(host, request, output, created=created):
                     self.assertIs(request['low_memory'], True)
                     def create():
                         created.append(host.address)
                         return '/root/vps-transfer/' + request['mode']
                     return session.checkpoint('test-prepare:' + host.address, create)
-                def background(host, job, name, result):
+                def background(host, job, name, result, finished=finished, interrupted=interrupted):
                     nonlocal disconnected
                     finished.add(name)
                     if name == interrupted and not disconnected:
@@ -228,9 +229,9 @@ class ResumeTests(unittest.TestCase):
         host = wizard.Connection('8.8.8.8', 22, key)
         target = self.directory / 'backup.tar.gz'
         target.write_bytes(b'previous complete copy')
-        with patch.object(host, 'ssh', return_value=b'abc  archive'), \
+        with patch.object(host, 'ssh', return_value=b'a' * 64 + b'  archive'), \
              patch.object(wizard.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'scp')):
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaises(RuntimeError):
                 host.download('/root/archive', target)
         self.assertEqual(target.read_bytes(), b'previous complete copy')
 

@@ -83,7 +83,7 @@ def preflight(request):
 
 def apply(request):
     c.run(['sysctl', '-w', 'net.ipv4.ip_forward=1'])
-    for table, parent, chain in CHAINS:
+    for table, _parent, chain in CHAINS:
         c.run(['iptables', '-w', '-t', table, '-N', chain], check=False)
         c.run(['iptables', '-w', '-t', table, '-F', chain])
     for table, chain, arguments in rules(request):

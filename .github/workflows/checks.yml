@@ -1,0 +1,46 @@
+name: Checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      static_analysis:
+        description: Run static checks (current findings fail the job)
+        type: boolean
+        default: false
+      dependency_audit:
+        description: Query vulnerability service for the quality-tool environment
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.12']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -X utf8 scripts/qa/run.py
+      - run: python -X utf8 scripts/qa/run.py --group smoke
+  static:
+    if: github.event_name == 'workflow_dispatch' && (inputs.static_analysis || inputs.dependency_audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-quality.txt
+      - if: inputs.static_analysis
+        run: python -X utf8 scripts/qa/static.py --group offline
+      - if: always() && inputs.dependency_audit
+        run: python -X utf8 scripts/qa/static.py --group dependencies --allow-network --audit-environment

@@ -1,6 +1,5 @@
 import argparse
 import datetime
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -60,7 +59,7 @@ def local_path(value):
 
 
 def user_folder(name):
-    if os.name == 'nt':
+    if sys.platform == 'win32':
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                             r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as key:
@@ -111,7 +110,7 @@ class Connection:
             raise ValueError('Файл приватного SSH-ключа не найден')
         self.options = ['-i', str(self.key), '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=ask',
                         '-o', 'PreferredAuthentications=publickey', '-o', 'PasswordAuthentication=no',
-                        '-o', 'KbdInteractiveAuthentication=no', '-o', 'ControlMaster=no',
+                        '-o', 'KbdInteractiveAuthentication=no', '-o', 'ForwardAgent=no', '-o', 'ControlMaster=no',
                         '-o', 'ControlPath=none', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=20',
                         '-o', 'ServerAliveCountMax=6']
 
@@ -124,40 +123,58 @@ class Connection:
         key = key.replace('%', '%%').replace('"', '\\"')
         config = ('Host vps-migration-relay\n  HostName ' + entry.address + '\n  User root\n  Port ' + str(entry.port)
                   + '\n  IdentityFile "' + key + '"\n  IdentitiesOnly yes\n  StrictHostKeyChecking ask\n  ForwardAgent no\n'
+                  '  PreferredAuthentications publickey\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n'
+                  '  ConnectTimeout 15\n  ServerAliveInterval 20\n  ServerAliveCountMax 6\n  ControlMaster no\n  ControlPath none\n'
                   'Host ' + self.address + '\n  ProxyJump vps-migration-relay\n  ForwardAgent no\n')
         path = output / ('ssh-routing-' + self.address + '.conf')
         c.write(path, config)
         self.options = ['-F', str(path), *self.options]
 
-    def ssh(self, command, capture=False, quiet=False):
+    def ssh(self, command, capture=False, quiet=False, timeout=600):
         arguments = ['ssh', *self.options, '-p', str(self.port), 'root@' + self.address, command]
-        process = subprocess.run(arguments, stdout=subprocess.PIPE if capture else None,
-                                 stderr=subprocess.PIPE if quiet else None)
+        try:
+            process = subprocess.run(arguments, stdout=subprocess.PIPE if capture else None,
+                                     stderr=subprocess.PIPE if quiet else None, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            raise RuntimeError('SSH interrupted or timed out; remote state is unknown; automatic command replay is forbidden') from None
         if process.returncode:
             raise RuntimeError('SSH-команда не выполнена; исходный сервер автоматически не удаляется')
         return process.stdout if capture else None
 
-    def upload(self, source, destination):
+    def upload(self, source, destination, timeout=3600):
         digest = c.checksum(Path(source))
         def transfer():
             temporary = destination + '.upload-part'
             arguments = ['scp', *self.options, '-P', str(self.port), str(source),
                          'root@' + self.address + ':' + temporary]
-            subprocess.run(arguments, check=True)
+            try:
+                subprocess.run(arguments, check=True, timeout=timeout)
+            except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                raise RuntimeError('SCP upload interrupted; checkpoint was not completed; partial file is not promoted') from None
             command = 'test "$(sha256sum ' + shlex.quote(temporary) + ' | cut -d " " -f 1)" = ' + digest
             command += ' && chmod 600 ' + shlex.quote(temporary) + ' && mv -f ' + shlex.quote(temporary) + ' ' + shlex.quote(destination)
             self.ssh(command)
         session.checkpoint('upload:' + self.address + ':' + destination + ':' + digest, transfer)
 
-    def download(self, source, destination):
+    def download(self, source, destination, timeout=3600):
         destination = Path(destination)
         temporary = destination.with_name(destination.name + '.download-part')
         if temporary.is_symlink():
             raise RuntimeError('Недопустимый временный путь скачивания')
-        digest = self.ssh('sha256sum ' + shlex.quote(source), capture=True).decode().split()[0]
+        raw = self.ssh('sha256sum ' + shlex.quote(source), capture=True)
+        try:
+            tokens = raw.decode('ascii').split()
+            digest = tokens[0].lower()
+        except (AttributeError, UnicodeError, IndexError):
+            raise RuntimeError('Invalid remote checksum; download cancelled') from None
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise RuntimeError('Invalid remote checksum; download cancelled')
         arguments = ['scp', *self.options, '-P', str(self.port),
                      'root@' + self.address + ':' + source, str(temporary)]
-        subprocess.run(arguments, check=True)
+        try:
+            subprocess.run(arguments, check=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            raise RuntimeError('SCP download interrupted; previous complete file was preserved') from None
         temporary.chmod(0o600)
         if c.checksum(temporary) != digest:
             raise RuntimeError('Контрольная сумма скачанного файла не совпала; исходный файл сохранён')
@@ -241,9 +258,9 @@ def background_action(remote, job, name, result_name):
         command += '; else printf \'{"stage":"Ожидание запуска"}\'; fi'
         try:
             if not attached:
-                remote.ssh(launch, quiet=True)
+                remote.ssh(launch, quiet=True, timeout=60)
                 attached = True
-            response = remote.ssh(command, capture=True, quiet=True)
+            response = remote.ssh(command, capture=True, quiet=True, timeout=60)
         except RuntimeError:
             attached = False
             status = {'stage': 'Связь или запуск пока не подтверждены; восстанавливается наблюдение той же задачи'}
@@ -468,10 +485,12 @@ def execute_wizard(args):
         action(entry, entry_job, 'relay-preflight')
     session.checkpoint('os-approval:' + job + ':' + target.address, lambda: approve_os_updates(target, job, output))
     if entry:
+        if entry_job is None:
+            raise RuntimeError('Не подготовлено задание relay')
         session.checkpoint('os-approval:' + entry_job + ':' + entry.address, lambda: approve_os_updates(entry, entry_job, output))
     if bundle:
         target.upload(bundle, job + '/migration-bundle.tar.gz')
-    backup_errors = []
+    backup_errors: list[str] = []
     try:
         if entry:
             background_action(entry, entry_job, 'relay', 'relay-result.json')
@@ -495,7 +514,7 @@ def execute_wizard(args):
     if backup_errors:
         raise RuntimeError('Развёртывание завершено, но серверные резервные копии не все скачаны: ' + '; '.join(backup_errors))
     for host, host_job in [(target, job), *([(entry, entry_job)] if entry else [])]:
-        session.checkpoint('reboot:' + host.address + ':' + host_job, lambda: restart_if_needed(host, host_job, output))
+        session.checkpoint('reboot:' + host.address + ':' + host_job, lambda host=host, host_job=host_job: restart_if_needed(host, host_job, output))
     c.write(output / 'security-result.json', {'key_login_verified_after_hardening': True,
             'password_login_disabled': True, 'fail2ban_sshd_enabled': True})
     print('\nГотово. Конфиги и строки:', output / 'access')

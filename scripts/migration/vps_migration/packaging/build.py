@@ -18,6 +18,8 @@ def build(output, repository='shambeer/VpsMigration'):
     output.mkdir(parents=True, exist_ok=True)
     contents = {name: (REPOSITORY / name).read_bytes() for name in FILES}
     manifest = {'format': 1, 'files': {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}}
+    templates = {name: (HERE / 'templates' / name).read_bytes() for name in ['run.sh.in', 'run.ps1.in']}
+    manifest['launcher_templates'] = {name: hashlib.sha256(content).hexdigest() for name, content in templates.items()}
     entries = {'__main__.py': (HERE / 'portable.py').read_bytes(),
                'manifest.json': (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode()}
     entries.update({'payload/' + name: content for name, content in contents.items()})
@@ -31,12 +33,12 @@ def build(output, repository='shambeer/VpsMigration'):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     tag = 'migration-' + digest[:16]
     url = 'https://github.com/' + repository + '/releases/download/' + tag + '/vps-migration.pyz'
-    launcher = (HERE / 'templates/run.sh.in').read_text(encoding='utf-8')
+    launcher = templates['run.sh.in'].decode('utf-8').replace('\r\n', '\n')
     launcher = launcher.replace('@PACKAGE_URL@', url).replace('@PACKAGE_SHA256@', digest)
     (output / 'run.sh').write_text(launcher, encoding='utf-8', newline='\n')
     launcher_url = 'https://github.com/' + repository + '/releases/download/' + tag + '/run.sh'
     (output / 'run-linux.txt').write_text('curl -fsSL ' + launcher_url + ' | bash\n', encoding='utf-8')
-    powershell = (HERE / 'templates/run.ps1.in').read_text(encoding='utf-8')
+    powershell = templates['run.ps1.in'].decode('utf-8').replace('\r\n', '\n')
     powershell = powershell.replace('@PACKAGE_URL@', url).replace('@PACKAGE_SHA256@', digest)
     (output / 'run.ps1').write_text(powershell, encoding='utf-8', newline='\n')
     powershell_url = 'https://github.com/' + repository + '/releases/download/' + tag + '/run.ps1'

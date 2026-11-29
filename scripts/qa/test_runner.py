@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location('qa_runner', Path(__file__).with_name('run.py'))
+if spec is None or spec.loader is None:
+    raise RuntimeError('Test module loader unavailable')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
@@ -81,6 +83,8 @@ class PublicationTests(unittest.TestCase):
         directory = Path(__file__).resolve().parents[1] / 'release'
         with patch.object(sys, 'path', [str(directory), *sys.path]):
             spec = importlib.util.spec_from_file_location('public_publisher', directory / 'publish.py')
+            if spec is None or spec.loader is None:
+                raise RuntimeError('Test module loader unavailable')
             publisher = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(publisher)
             sources = publisher.public_sources()

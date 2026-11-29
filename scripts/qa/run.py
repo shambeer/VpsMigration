@@ -10,9 +10,10 @@ import uuid
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 from storage import private_root
+
+ROOT = Path(__file__).resolve().parents[2]
 
 PRIVATE_ROOT = private_root(ROOT)
 DEFAULT_OUTPUT = PRIVATE_ROOT / 'qa'
@@ -36,6 +37,11 @@ def built_in_steps():
     steps.append({'id': 'qa_quick', 'group': 'quick', 'kind': 'local',
                   'command': ['{python}', '-X', 'utf8', '-m', 'unittest', 'discover',
                               '-s', 'scripts/qa', '-p', 'test_*.py'], 'timeout': 60})
+    for group in ['lint', 'security', 'offline', 'dependencies']:
+        steps.append({'id': 'static_' + group, 'group': group, 'kind': 'local',
+                      'command': ['{python}', '-X', 'utf8', 'scripts/qa/static.py', '--group', group], 'timeout': 1800})
+    steps.append({'id': 'smoke', 'group': 'smoke', 'kind': 'local',
+                  'command': ['{python}', '-X', 'utf8', 'scripts/qa/smoke.py'], 'timeout': 360})
     return steps
 
 

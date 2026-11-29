@@ -21,8 +21,16 @@ def credentials():
     return values['password']
 
 
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError('Перенаправление запроса GitHub API запрещено')
+
+
 def api(token, method, url, value=None, binary=None):
-    if urllib.parse.urlsplit(url).hostname not in ['api.github.com', 'uploads.github.com']:
+    address = urllib.parse.urlsplit(url)
+    if (address.scheme != 'https' or address.hostname not in ['api.github.com', 'uploads.github.com']
+            or address.username is not None or address.password is not None
+            or address.port not in [None, 443]):
         raise RuntimeError('Неожиданный адрес API')
     headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
                'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'VpsMigration-release-publisher'}
@@ -33,7 +41,8 @@ def api(token, method, url, value=None, binary=None):
     elif binary is not None:
         headers['Content-Type'] = 'application/octet-stream'
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(request, timeout=60) as response:
+    opener = urllib.request.build_opener(RejectRedirects())
+    with opener.open(request, timeout=60) as response:
         content = response.read()
     return json.loads(content) if content else None
 

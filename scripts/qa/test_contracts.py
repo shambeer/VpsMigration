@@ -11,8 +11,13 @@ import audit
 
 
 spec = importlib.util.spec_from_file_location('qa_contract_runner', Path(__file__).with_name('run.py'))
+if spec is None or spec.loader is None:
+    raise RuntimeError('Test module loader unavailable')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+if runner.__file__ is None:
+    raise RuntimeError('Runner path unavailable')
+RUNNER_PATH = Path(runner.__file__)
 
 
 class DocumentationTests(unittest.TestCase):
@@ -149,7 +154,7 @@ class RunnerContractTests(unittest.TestCase):
             plan = directory / 'plan.json'
             plan.write_text(json.dumps({'steps': [self.step(command=[sys.executable, '-c',
                             'print("private-fixture"); raise SystemExit(9)'])]}), encoding='utf-8')
-            process = subprocess.run([sys.executable, str(Path(runner.__file__)), '--plan', str(plan),
+            process = subprocess.run([sys.executable, str(RUNNER_PATH), '--plan', str(plan),
                                      '--output', str(directory / 'logs')], capture_output=True, text=True)
             self.assertEqual(process.returncode, 1)
             self.assertEqual(len(process.stdout.splitlines()), 1)
@@ -163,7 +168,7 @@ class RunnerContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             plan = Path(temporary) / 'plan.json'
             plan.write_text('{broken', encoding='utf-8')
-            process = subprocess.run([sys.executable, str(Path(runner.__file__)), '--plan', str(plan)],
+            process = subprocess.run([sys.executable, str(RUNNER_PATH), '--plan', str(plan)],
                                      capture_output=True, text=True)
             self.assertEqual(process.returncode, 2)
             self.assertFalse(json.loads(process.stdout)['success'])

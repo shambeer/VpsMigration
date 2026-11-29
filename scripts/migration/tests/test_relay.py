@@ -32,7 +32,7 @@ class RelayTests(unittest.TestCase):
         self.assertIn(('tcp', '50553'), forwarded)
         self.assertNotIn(('tcp', '22'), forwarded)
         self.assertNotIn(('tcp', '2053'), forwarded)
-        for table, chain, args in rules:
+        for _table, chain, args in rules:
             if chain == 'VPS_RELAY_IN':
                 self.assertEqual(args[args.index('-d') + 1], self.request['ip'])
             if chain == 'VPS_RELAY_OUT':

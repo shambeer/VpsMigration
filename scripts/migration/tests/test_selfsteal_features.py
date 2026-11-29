@@ -1,3 +1,4 @@
+from typing import Any
 from support import runtime_root
 import base64
 import copy
@@ -101,7 +102,7 @@ class FullSelfStealTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.request = {'domain': 'entry.example.org', 'ip': '1.1.1.1', 'self_steal': True,
                         'full_selfsteal': True, 'warp_terms_accepted': True}
-        self.state = {'private_key': 'server-private', 'public_key': 'server-public', 'short_id': 'abcdef1234567890',
+        self.state: dict[str, Any] = {'private_key': 'server-private', 'public_key': 'server-public', 'short_id': 'abcdef1234567890',
                       'warp_path': '/warp-route', 'session_id_table': 'abcdefgh............',
                       'server_names': ['entry.example.org'], 'warp': True, 'reality': True, 'subscriptions': True}
         self.clients = [{'id': 'personal-id', 'email': 'personal@local'}, {'id': 'shared-id', 'email': 'shared@local'}]
@@ -281,8 +282,8 @@ class FullSelfStealTests(unittest.TestCase):
                 c.write(site / 'server.conf', selfsteal.site_configuration('/route/'))
                 c.write(site / 'index.html', '<title>Welcome</title>')
                 before_site = (site / 'server.conf').read_text()
-                commands = []
-                def run(arguments, *args, **kwargs):
+                commands: list[list[str]] = []
+                def run(arguments, *args, commands=commands, fail=fail, **kwargs):
                     commands.append(arguments)
                     if arguments[-1] == 'version':
                         return SimpleNamespace(returncode=0, stdout=b'Xray 26.11.9')
@@ -322,14 +323,14 @@ class FullSelfStealTests(unittest.TestCase):
             with self.subTest(version=version):
                 job = self.root / version.replace(' ', '-')
                 job.mkdir()
-                calls = []
-                def run(arguments, **kwargs):
+                calls: list[list[str]] = []
+                def run(arguments, calls=calls, version=version, **kwargs):
                     calls.append(arguments)
                     return SimpleNamespace(returncode=0, stdout=version.encode())
                 with patch.object(c, 'ROOT', job), patch.object(c, 'JOB', job), patch.object(c, 'run', side_effect=run):
                     certificates.configure(self.request)
                 self.assertEqual(len(calls), len(expected) + 1)
-                for command, option in zip(calls[1:], expected):
+                for command, option in zip(calls[1:], expected, strict=True):
                     self.assertIn(option, command)
                     self.assertIn('--webroot-path', command)
                     self.assertIn('umask 022; exec "$@"', command)

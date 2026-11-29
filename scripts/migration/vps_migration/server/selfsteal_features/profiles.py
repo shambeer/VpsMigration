@@ -1,3 +1,4 @@
+from typing import Any
 import copy
 from urllib.parse import urlencode, quote
 
@@ -9,7 +10,7 @@ def client(identifier, request, kind, state, xhttp):
     warp = kind.endswith('warp')
     split_http = kind.endswith('xhttp')
     port = c.selfsteal_reality_port(request) if reality else c.selfsteal_port(request)
-    stream = {'network': 'xhttp' if split_http else 'tcp', 'security': 'reality' if reality else 'tls'}
+    stream: dict[str, Any] = {'network': 'xhttp' if split_http else 'tcp', 'security': 'reality' if reality else 'tls'}
     if reality:
         stream['realitySettings'] = {'serverName': request['domain'], 'fingerprint': c.fingerprint(request),
                                      'publicKey': state['public_key'], 'shortId': state['short_id']}
@@ -32,7 +33,7 @@ def client(identifier, request, kind, state, xhttp):
 
 def uri(identifier, request, role, kind, state, xhttp):
     config = client(identifier, request, kind, state, xhttp)['outbounds'][0]
-    stream = config['streamSettings']
+    stream: dict[str, Any] = config['streamSettings']
     peer = config['settings']['vnext'][0]
     query = {'encryption': 'none', 'security': stream['security'], 'sni': request['domain'],
              'fp': c.fingerprint(request), 'type': stream['network']}

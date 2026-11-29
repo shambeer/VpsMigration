@@ -1,3 +1,4 @@
+from typing import Any
 import contextlib
 import hashlib
 import importlib.util
@@ -115,11 +116,13 @@ class ReleasePreflightTests(unittest.TestCase):
         location = Path(__file__).resolve().parents[1] / 'release'
         with patch.object(sys, 'path', [str(location), *sys.path]):
             spec = importlib.util.spec_from_file_location('release_preflight', location / 'publish.py')
+            if spec is None or spec.loader is None:
+                raise RuntimeError('Test module loader unavailable')
             self.publisher = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(self.publisher)
         package = b'nonsecret-package-fixture'
         self.digest = hashlib.sha256(package).hexdigest()
-        self.release = {'repository': 'shambeer/VpsMigration', 'sha256': self.digest,
+        self.release: dict[str, Any] = {'repository': 'shambeer/VpsMigration', 'sha256': self.digest,
                         'release_assets': ['vps-migration.pyz', 'vps-migration.pyz.sha256', 'run.sh', 'run.ps1']}
         (self.directory / 'vps-migration.pyz').write_bytes(package)
         (self.directory / 'vps-migration.pyz.sha256').write_text(self.digest + '  vps-migration.pyz')

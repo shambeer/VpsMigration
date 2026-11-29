@@ -8,11 +8,27 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     throw 'Python 3.11+ is required.'
 }
 
+& python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+if ($LASTEXITCODE -ne 0) {
+    throw 'Python 3.11+ is required.'
+}
+
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $packagePath = Join-Path ([IO.Path]::GetTempPath()) ('vps-migration-' + [guid]::NewGuid().ToString('N') + '.pyz')
 try {
     Invoke-WebRequest -UseBasicParsing -Uri '@PACKAGE_URL@' -OutFile $packagePath
-    $actualHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
+    $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
+    $packageStream = $null
+    try {
+        $packageStream = [IO.File]::OpenRead($packagePath)
+        $actualHash = ([BitConverter]::ToString($hashAlgorithm.ComputeHash($packageStream))).Replace('-', '')
+    }
+    finally {
+        if ($null -ne $packageStream) {
+            $packageStream.Dispose()
+        }
+        $hashAlgorithm.Dispose()
+    }
     if ($actualHash -ne '@PACKAGE_SHA256@') {
         throw 'SHA256 mismatch; launch cancelled.'
     }

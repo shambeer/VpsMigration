@@ -1,3 +1,4 @@
+from typing import Any
 import argparse
 import base64
 import datetime
@@ -30,11 +31,14 @@ from vps_migration.server.maintenance import apt as system_apt, operations as ma
 def progress(value):
     print(value, flush=True)
     if c.JOB:
-        c.write(c.JOB / 'progress.json', {'stage': value})
+        c.write(c.job_directory() / 'progress.json', {'stage': value})
 
 
 def validate_memory(request, meminfo):
-    memory = int(re.search(r'MemTotal:\s+(\d+)', meminfo).group(1))
+    memory_match = re.search(r'MemTotal:\s+(\d+)', meminfo)
+    if memory_match is None:
+        raise RuntimeError('Не удалось определить физическую память')
+    memory = int(memory_match.group(1))
     if request.get('low_memory') is True:
         swap = re.search(r'SwapTotal:\s+(\d+)', meminfo)
         if memory < 900 * 1024 or not swap or int(swap[1]) < 1900 * 1024:
@@ -54,7 +58,7 @@ def preflight(request, target=True):
             key, value = line.split('=', 1)
             values[key] = value.strip('"')
     supported = {'ubuntu': ['24.04', '26.04'], 'debian': ['12', '13']}
-    if values.get('VERSION_ID') not in supported.get(values.get('ID'), []):
+    if values.get('VERSION_ID') not in supported.get(values.get('ID', ''), []):
         raise RuntimeError('Поддерживаются Ubuntu 24.04/26.04 и Debian 12/13')
     if sys.version_info < (3, 11) or not hasattr(__import__('tarfile'), 'data_filter'):
         raise RuntimeError('Нужен Python 3.11+ с актуальными исправлениями безопасности tarfile')
@@ -123,8 +127,8 @@ def packages():
 def firewall(request):
     c.write('/etc/sysctl.d/90-vps-stack.conf', 'net.ipv4.ip_forward=1\n')
     c.run(['sysctl', '-p', '/etc/sysctl.d/90-vps-stack.conf'])
-    server_port = os.environ.get('SSH_CONNECTION', '').split()
-    server_port = int(server_port[-1]) if server_port else request.get('ssh_server_port', request['ssh_port'])
+    connection_fields = os.environ.get('SSH_CONNECTION', '').split()
+    server_port = int(connection_fields[-1]) if connection_fields else request.get('ssh_server_port', request['ssh_port'])
     c.run(['ufw', 'allow', str(server_port) + '/tcp'])
     tcp_ports = [80, 443]
     udp_ports = []
@@ -173,7 +177,7 @@ def check_camouflage(request, domain=None, target=None):
     supported = result.returncode == 0 and 'TLSv1.3' in text and bool(re.search(r'ALPN protocol:\s*h2(?:\s|$)', text))
     if c.JOB:
         name = 'camouflage-' + hashlib.sha256(domain.encode()).hexdigest()[:12] + '.json'
-        c.write(c.JOB / name, {'domain': domain, 'target': target, 'tls13_h2_and_certificate_verified': supported})
+        c.write(c.job_directory() / name, {'domain': domain, 'target': target, 'tls13_h2_and_certificate_verified': supported})
     if not supported:
         raise RuntimeError('HTTPS-цель не прошла проверку сертификата, TLS 1.3 и HTTP/2; выберите другой сайт')
 
@@ -200,7 +204,7 @@ def certificate(request):
     c.run(['systemctl', 'enable', '--now', 'certbot.timer'])
     legacy_hook = Path('/etc/letsencrypt/renewal-hooks/deploy/60-3x-ui-domain-cert.sh')
     if legacy_hook.exists():
-        shutil.move(str(legacy_hook), str(c.JOB / 'previous-60-3x-ui-domain-cert.sh'))
+        shutil.move(str(legacy_hook), str(c.job_directory() / 'previous-60-3x-ui-domain-cert.sh'))
     hook = Path('/etc/letsencrypt/renewal-hooks/deploy/90-vps-stack')
     text = '#!/bin/sh\nset -eu\n'
     text += 'domain=' + request['domain'] + '\n'
@@ -323,7 +327,7 @@ def start_restored(manifest, request):
         if name not in names:
             continue
         if name == '3dp-backend':
-            for attempt in range(60):
+            for _attempt in range(60):
                 result = c.run(['docker', 'exec', '3dp-postgres', 'sh', '-c',
                     'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
                 if result.returncode == 0:
@@ -333,7 +337,7 @@ def start_restored(manifest, request):
                 raise RuntimeError('Восстановленный PostgreSQL не готов')
         c.run(['docker', 'start', name])
         if name == '3dp-postgres':
-            for attempt in range(60):
+            for _attempt in range(60):
                 ready = c.run(['docker', 'exec', name, 'sh', '-c', 'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
                 if ready.returncode == 0:
                     break
@@ -386,15 +390,15 @@ def private_panel_url(value, manifest, request):
 
 def rewrite_database(manifest, request):
     rotation = manifest.get('rotation_original') or database_sql("SELECT value FROM setting WHERE key='rotation_status';")
-    c.write(c.JOB / 'rotation-before.json', {'value': rotation})
+    c.write(c.job_directory() / 'rotation-before.json', {'value': rotation})
     database_sql("UPDATE setting SET value='stopped' WHERE key='rotation_status';")
     query = "SELECT coalesce(json_agg(t),'[]') FROM (SELECT table_name,column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND udt_name IN ('text','varchar','bpchar','json','jsonb')) t;"
     columns = json.loads(database_sql(query))
     primary_query = "SELECT coalesce(json_agg(t),'[]') FROM (SELECT k.table_name,k.column_name FROM information_schema.table_constraints c JOIN information_schema.key_column_usage k ON c.constraint_name=k.constraint_name AND c.table_schema=k.table_schema WHERE c.table_schema='public' AND c.constraint_type='PRIMARY KEY') t;"
-    keys = {}
+    keys: dict[str, list[str]] = {}
     for row in json.loads(database_sql(primary_query)):
         keys.setdefault(row['table_name'], []).append(row['column_name'])
-    grouped = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for column in columns:
         grouped.setdefault(column['table_name'], []).append(column)
     statements = ['BEGIN;']
@@ -425,7 +429,7 @@ def export_existing_awg(request):
         return
     path = '/opt/amnezia/awg/awg0.conf'
     original = c.run(['docker', 'exec', 'amnezia-awg2', 'cat', path]).stdout.decode()
-    c.write(c.JOB / 'awg-before-new-export.conf', original)
+    c.write(c.job_directory() / 'awg-before-new-export.conf', original)
     interface = original.split('[Peer]', 1)[0]
     values = {}
     for line in interface.splitlines():
@@ -438,17 +442,17 @@ def export_existing_awg(request):
     hosts = [str(address) for address in reversed(list(network.hosts())) if str(address) not in used]
     if len(hosts) < 2:
         raise RuntimeError('В подсети AWG нет двух свободных адресов')
-    def key(operation, data=None):
+    def awg_key(operation, data=None):
         return c.run(['docker', 'exec', '-i', 'amnezia-awg2', '/usr/bin/awg', operation], data).stdout.decode().strip()
-    public = key('pubkey', (values['PrivateKey'] + '\n').encode())
+    public = awg_key('pubkey', (values['PrivateKey'] + '\n').encode())
     extras = ''.join(name + ' = ' + value + '\n' for name, value in values.items()
                      if re.fullmatch(r'Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]|HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies', name))
     updated = original.rstrip() + '\n'
     new_clients = []
-    for role, address in zip(stack.ROLES, hosts):
-        private = key('genkey')
-        client_public = key('pubkey', (private + '\n').encode())
-        psk = key('genpsk')
+    for role, address in zip(stack.ROLES, hosts, strict=False):
+        private = awg_key('genkey')
+        client_public = awg_key('pubkey', (private + '\n').encode())
+        psk = awg_key('genpsk')
         updated += '\n[Peer]\nPublicKey = ' + client_public + '\nPresharedKey = ' + psk + '\nAllowedIPs = ' + address + '/32\n'
         config = '[Interface]\nPrivateKey = ' + private + '\nAddress = ' + address + '/32\nDNS = 1.1.1.1\n' + extras
         config += '\n[Peer]\nPublicKey = ' + public + '\nPresharedKey = ' + psk + '\nEndpoint = ' + request['domain'] + ':' + values['ListenPort']
@@ -554,7 +558,7 @@ def security_prepare(request, job):
     c.run(['fail2ban-client', '-t'])
     c.run(['systemctl', 'enable', '--now', 'fail2ban'])
     c.run(['systemctl', 'restart', 'fail2ban'])
-    for attempt in range(15):
+    for _attempt in range(15):
         if c.run(['fail2ban-client', 'status', 'sshd'], check=False).returncode == 0:
             break
         time.sleep(1)
@@ -640,7 +644,7 @@ def verify_manager(request):
     environment = dict(item.split('=', 1) for item in inspection['Config']['Env'] if '=' in item)
     credentials = {'login': environment['ADMIN_LOGIN'], 'password': environment['ADMIN_PASSWORD']}
     connection = LocalPanelConnection(request['domain'])
-    for attempt in range(30):
+    for _attempt in range(30):
         try:
             connection.request('POST', '/api/auth/login', json.dumps(credentials),
                 {'Content-Type': 'application/json', 'Origin': 'https://' + request['domain'] + ':6659'})
@@ -701,8 +705,8 @@ def verify_proxy_client(role, protocol, request):
             config['server'] = address + (':443' if protocol == 'selfsteal-hysteria2' else ':2443')
         entrypoint = None
         command = ['client', '-c', '/etc/check/client.json']
-    name = 'vps-check-' + protocol + '-' + role + '-' + c.JOB.name[-8:]
-    directory = c.JOB / 'checks' / (role + '-' + protocol)
+    name = 'vps-check-' + protocol + '-' + role + '-' + c.job_directory().name[-8:]
+    directory = c.job_directory() / 'checks' / (role + '-' + protocol)
     c.write(directory / 'client.json', config)
     created = None
     try:
@@ -830,7 +834,7 @@ def main():
         try:
             fcntl.flock(operation_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError('На сервере уже выполняется другая операция миграции')
+            raise RuntimeError('На сервере уже выполняется другая операция миграции') from None
     if arguments.action in ['rollback-ssh', 'commit-ssh', 'harden']:
         import fcntl
         with (job / 'security.lock').open('a') as lock:
@@ -929,7 +933,7 @@ def run():
         sys.exit(1)
     except Exception as error:
         if c.JOB:
-            c.write(c.JOB / (sys.argv[1] + '-error.json'), {'success': False, 'error': str(error)})
+            c.write(c.job_directory() / (sys.argv[1] + '-error.json'), {'success': False, 'error': str(error)})
         print('ОШИБКА: ' + str(error), file=sys.stderr)
         sys.exit(1)
 

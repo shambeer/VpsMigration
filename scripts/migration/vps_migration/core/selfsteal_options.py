@@ -1,7 +1,8 @@
+from typing import Any
 import copy
 import re
 
-DEFAULT_XHTTP = {
+DEFAULT_XHTTP: dict[str, Any] = {
     'mode': 'packet-up', 'xPaddingBytes': '4-10', 'xPaddingObfsMode': True,
     'xPaddingKey': '_token', 'xPaddingHeader': 'X-Client-Version', 'xPaddingPlacement': 'query',
     'xPaddingMethod': 'tokenish', 'sessionIDPlacement': 'path', 'sessionIDKey': 'sid',
@@ -23,7 +24,7 @@ def validate(value=None):
                'additional_domains', 'direct_domains', 'direct_networks', 'guide_whitelist', 'tls_port', 'reality_port'}
     if set(value) - allowed:
         raise ValueError('Неизвестная настройка Self-Steal')
-    result = {'sub_store': False, 'warp': True, 'reality': True, 'subscriptions': True, 'guide_whitelist': False,
+    result: dict[str, Any] = {'sub_store': False, 'warp': True, 'reality': True, 'subscriptions': True, 'guide_whitelist': False,
               'additional_domains': [], 'direct_domains': [], 'direct_networks': []}
     result.update(value)
     for key in ['sub_store', 'warp', 'reality', 'subscriptions', 'guide_whitelist']:

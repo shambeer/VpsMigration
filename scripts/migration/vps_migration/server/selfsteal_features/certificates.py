@@ -18,7 +18,7 @@ def webroot(request):
 def configure(request):
     directory = webroot(request)
     source = Path('/etc/letsencrypt/renewal') / (request['domain'] + '.conf')
-    backup = c.JOB / 'certificate-renewal-before-webroot.conf'
+    backup = c.job_directory() / 'certificate-renewal-before-webroot.conf'
     if source.exists() and not backup.exists():
         shutil.copy2(source, backup)
     version = c.run(['certbot', '--version']).stdout.decode(errors='replace')
@@ -39,5 +39,5 @@ def configure(request):
                          ['certbot', 'renew', *common, '--force-renewal']])
     for command in commands:
         c.run(['sh', '-c', 'umask 022; exec "$@"', 'certbot-webroot', *command], timeout=1800)
-    c.write(c.JOB / 'certificate-webroot.json', {'success': True, 'authenticator': 'webroot',
+    c.write(c.job_directory() / 'certificate-webroot.json', {'success': True, 'authenticator': 'webroot',
                                                'legacy_forced_renewal': len(commands) == 2})

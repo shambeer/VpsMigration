@@ -75,7 +75,7 @@ def protected_packages(packages):
     text = command(['apt-cache', 'depends', '--recurse', '--installed', '--important',
                     '--no-recommends', '--no-suggests', *sorted(roots)]).stdout.decode()
     installed = {row['package'] for row in packages}
-    by_base = {}
+    by_base: dict[str, set[str]] = {}
     for name in installed:
         by_base.setdefault(name.split(':', 1)[0], set()).add(name)
     for line in text.splitlines():

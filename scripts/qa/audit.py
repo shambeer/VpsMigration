@@ -16,7 +16,7 @@ def public_sources():
 
 def heading_ids(text):
     headings = set()
-    counts = {}
+    counts: dict[str, int] = {}
     fenced = False
     for line in text.splitlines():
         if line.lstrip().startswith(('```', '~~~')):
@@ -65,7 +65,7 @@ def markdown_findings(sources):
             parsed = urlsplit(link)
             path, anchor = unquote(parsed.path), unquote(parsed.fragment)
             target = PurePosixPath(name).parent / path if path else PurePosixPath(name)
-            parts = []
+            parts: list[str] = []
             escaped = False
             if path.startswith('/'):
                 escaped = True

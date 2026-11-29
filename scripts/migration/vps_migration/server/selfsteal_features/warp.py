@@ -37,11 +37,11 @@ def outbound(registration):
         resolved = socket.getaddrinfo(parsed.hostname, parsed.port, socket.AF_INET, socket.SOCK_DGRAM)
         address = ipaddress.ip_address(resolved[0][4][0])
         if not address.is_global:
-            raise ValueError('Endpoint WARP должен быть публичным')
+            raise ValueError('Endpoint WARP должен быть публичным') from None
         endpoint = str(address) + ':' + str(parsed.port)
     else:
         if not address.is_global:
-            raise ValueError('Endpoint WARP должен быть публичным')
+            raise ValueError('Endpoint WARP должен быть публичным') from None
     reserved = list(base64.b64decode(config['client_id'], validate=True))
     if len(reserved) != 3:
         raise ValueError('Некорректный client_id WARP')

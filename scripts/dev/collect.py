@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Any
 
 from reports import ROOT, private_root, redact
 
@@ -68,7 +69,7 @@ def inspect():
 
 
 def find(query, limit=50):
-    matches = []
+    matches: list[dict[str, Any]] = []
     total = 0
     for name, text in public_sources().items():
         for number, line in enumerate(text.splitlines(), 1):
@@ -93,7 +94,7 @@ def log_signals(summary):
             raise ValueError('invalid_summary_row')
         if row.get('status') == 'passed':
             continue
-        item = {'id': row.get('id'), 'status': row.get('status'), 'reason': row.get('reason'), 'excerpts': []}
+        item: dict[str, Any] = {'id': row.get('id'), 'status': row.get('status'), 'reason': row.get('reason'), 'excerpts': []}
         if row.get('log'):
             path = Path(row['log']).resolve()
             if not path.is_relative_to(private):
@@ -102,6 +103,15 @@ def log_signals(summary):
                 with path.open('rb') as stream:
                     stream.seek(max(0, path.stat().st_size - 256 * 1024))
                     text = stream.read(256 * 1024).decode('utf-8', errors='replace')
+                for line in reversed(text.splitlines()):
+                    try:
+                        nested = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(nested, dict) and isinstance(nested.get('problems'), list):
+                        item['nested_problems'] = [{key: row.get(key) for key in ['id', 'status', 'count', 'reason']}
+                                                   for row in nested['problems'][:20] if isinstance(row, dict)]
+                        break
                 lines = [line for line in text.splitlines() if re.search(
                          r'(?i)error|fail|exception|traceback|timeout|timed out|refused|denied|ошиб', line)]
                 item['excerpts'] = [redact(line[:500]) for line in lines[-12:]]

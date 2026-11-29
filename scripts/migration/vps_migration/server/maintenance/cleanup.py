@@ -1,5 +1,5 @@
+from typing import Any
 import json
-from pathlib import Path
 import shutil
 
 from vps_migration.core import common as c
@@ -65,7 +65,7 @@ def preview(inventory_plan, selection):
     arguments = ['apt-get', '-s', 'remove']
     if selection.get('autoremove'):
         arguments.append('--auto-remove')
-    transaction = {'changes': [], 'removals': []}
+    transaction: dict[str, list[dict[str, Any]]] = {'changes': [], 'removals': []}
     if packages:
         transaction = apt.parse_simulation(apt.command([*arguments, '--', *packages]).stdout.decode())
     protected = set(inventory_plan['protected_packages'])

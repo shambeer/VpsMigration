@@ -1,3 +1,4 @@
+from typing import Any
 import hashlib
 import html
 import io
@@ -107,7 +108,8 @@ def portal(request, role, token):
     target.mkdir(parents=True, exist_ok=True)
     target.parent.chmod(0o755)
     target.chmod(0o755)
-    entries, rows, locations, featured = [], [], [], []
+    entries: list[dict[str, Any]] = []
+    rows, locations, featured = [], [], []
     package = io.BytesIO()
     total = 0
     with zipfile.ZipFile(package, 'w', zipfile.ZIP_DEFLATED) as archive:

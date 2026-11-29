@@ -1,7 +1,6 @@
 import contextlib
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 import sys
@@ -52,13 +51,15 @@ class Session:
     def acquire(self):
         if self.lock:
             return
+        if self.path is None:
+            raise RuntimeError('Путь журнала не задан')
         self.lock = (self.path.parent / 'session.lock').open('a+b')
         try:
             if self.lock.seek(0, 2) == 0:
                 self.lock.write(b'0')
                 self.lock.flush()
             self.lock.seek(0)
-            if os.name == 'nt':
+            if sys.platform == 'win32':
                 import msvcrt
                 msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
             else:
@@ -122,7 +123,7 @@ class Session:
         import shlex
         arguments = [sys.executable, '-X', 'utf8', str(Path(__file__).resolve().parents[2] / 'migrate.py'),
                      '--resume', str(self.path)]
-        if os.name == 'nt':
+        if sys.platform == 'win32':
             return '& ' + ' '.join("'" + value.replace("'", "''") + "'" for value in arguments)
         return shlex.join(arguments)
 

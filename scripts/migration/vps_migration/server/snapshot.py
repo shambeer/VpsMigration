@@ -1,3 +1,4 @@
+from typing import Any
 import copy
 import base64
 import datetime
@@ -29,7 +30,7 @@ def tree_size(path):
     if path.is_file():
         return path.stat().st_size
     total = 0
-    for directory, subdirectories, files in os.walk(path, followlinks=False):
+    for directory, _subdirectories, files in os.walk(path, followlinks=False):
         for name in files:
             total += (Path(directory) / name).lstat().st_size
     return total
@@ -56,7 +57,7 @@ def host_roots(containers):
             if not any(path == item or path.is_relative_to(item) for item in paths):
                 paths.append(path)
     paths = sorted(set(paths), key=lambda path: len(path.parts))
-    accepted = []
+    accepted: list[Path] = []
     for path in paths:
         if not any(path.is_relative_to(parent) for parent in accepted):
             if path == Path('/root') or path.is_relative_to(Path('/root/.ssh')) or path.is_relative_to(Path('/var/lib/docker')):
@@ -127,7 +128,7 @@ def backup(request, job):
             database_sql("UPDATE setting SET value='stopped' WHERE key='rotation_status';")
             manifest['rotation_original'] = rotation
             if database_sql("SELECT to_regclass('public.operation') IS NOT NULL;") == 't':
-                for attempt in range(60):
+                for _attempt in range(60):
                     count = database_sql("SELECT count(*) FROM operation WHERE status IN ('running','queued','pending','processing');")
                     if count == '0':
                         break
@@ -164,7 +165,7 @@ def backup(request, job):
             if c.run(['docker', 'start', name], check=False).returncode:
                 failures.append(name)
             elif name == '3dp-postgres':
-                for attempt in range(60):
+                for _attempt in range(60):
                     ready = c.run(['docker', 'exec', name, 'sh', '-c',
                                    'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
                     if ready.returncode == 0:
@@ -344,7 +345,7 @@ def restore_containers(manifest, request):
 
 
 def endpoint(settings):
-    result = {'Aliases': [value for value in (settings.get('Aliases') or [])
+    result: dict[str, Any] = {'Aliases': [value for value in (settings.get('Aliases') or [])
                           if not re.fullmatch(r'[0-9a-f]{12}|[0-9a-f]{64}', value)]}
     if settings.get('IPAddress'):
         result['IPAMConfig'] = {'IPv4Address': settings['IPAddress']}

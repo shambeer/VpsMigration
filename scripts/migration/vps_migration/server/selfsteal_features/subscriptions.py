@@ -1,3 +1,4 @@
+from typing import Any
 import base64
 import json
 import secrets
@@ -13,7 +14,7 @@ def canonical(uri):
 
 
 def routing(options):
-    result = {'Name': 'Self-Steal', 'GlobalProxy': 'true', 'UseChunkFiles': 'true',
+    result: dict[str, Any] = {'Name': 'Self-Steal', 'GlobalProxy': 'true', 'UseChunkFiles': 'true',
         'RemoteDns': '1.1.1.1', 'RemoteDNSType': 'DoH', 'RemoteDNSDomain': 'https://1.1.1.1/dns-query',
         'DomesticDns': '1.1.1.1', 'DomesticDNSType': 'DoH', 'DomesticDNSDomain': 'https://1.1.1.1/dns-query',
         'RouteOrder': 'block-proxy-direct', 'DirectSites': ['geosite:private', *['domain:' + domain for domain in options['direct_domains']]],

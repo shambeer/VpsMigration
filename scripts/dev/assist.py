@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--query')
     parser.add_argument('--summary', type=Path)
     parser.add_argument('--task', default='')
-    parser.add_argument('--group', choices=['docs', 'quick', 'local'], default='quick')
+    parser.add_argument('--group', choices=['docs', 'quick', 'local', 'lint', 'security', 'offline', 'dependencies', 'smoke'], default='quick')
     parser.add_argument('--connection', type=Path)
     parser.add_argument('--allow-server', action='store_true')
     args = parser.parse_args()

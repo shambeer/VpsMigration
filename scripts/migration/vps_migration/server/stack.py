@@ -1,7 +1,6 @@
 import base64
 from contextlib import closing
 import json
-from pathlib import Path
 import secrets
 import sqlite3
 import time
@@ -46,11 +45,11 @@ def image(component):
 
 
 def tools_image():
-    context = c.JOB / 'tools-image'
+    context = c.job_directory() / 'tools-image'
     context.mkdir(exist_ok=True)
     c.write(context / 'Dockerfile', 'FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl openssl iptables iproute2 wireguard-tools openvpn easy-rsa procps && rm -rf /var/lib/apt/lists/*\n')
-    c.run(['docker', 'build', '-t', 'vps-stack-tools:' + c.JOB.name, str(context)], timeout=1800)
-    return 'vps-stack-tools:' + c.JOB.name
+    c.run(['docker', 'build', '-t', 'vps-stack-tools:' + c.job_directory().name, str(context)], timeout=1800)
+    return 'vps-stack-tools:' + c.job_directory().name
 
 
 def network():
@@ -163,7 +162,7 @@ def xray(request):
     create('amnezia-xray', image('xray'), ['run', '-c', '/etc/vpn/server.json'],
            {'443/tcp': published(443)}, [bind(path.parent, '/etc/vpn')], request=request)
     table = []
-    for role, client in zip(ROLES, clients):
+    for role, client in zip(ROLES, clients, strict=True):
         reality = {'serverName': camouflage, 'publicKey': public, 'shortId': short_id, 'fingerprint': c.fingerprint(request)}
         c.export_access(role, 'xray', c.xray_client(client['id'], request['domain'], 443, reality),
                         c.vless_link(client['id'], request['domain'], 443, reality, 'VPN-' + role))
@@ -257,7 +256,7 @@ def openvpn(request, reference):
 
 def wait_xui_user(directory, username=None):
     database = directory / 'x-ui.db'
-    for attempt in range(60):
+    for _attempt in range(60):
         if database.is_file():
             try:
                 with closing(sqlite3.connect(database)) as connection:
@@ -292,7 +291,7 @@ def panels(request):
     pg.chmod(0o755)
     create('3dp-postgres', image('postgres'), mounts=[bind(pg, '/var/lib/postgresql', False)],
            environment={'POSTGRES_USER': 'manager', 'POSTGRES_PASSWORD': db_password, 'POSTGRES_DB': 'manager'}, aliases=['postgres'])
-    for attempt in range(60):
+    for _attempt in range(60):
         if c.run(['docker', 'exec', '3dp-postgres', 'pg_isready', '-U', 'manager', '-d', 'manager'], check=False).returncode == 0:
             break
         time.sleep(2)
