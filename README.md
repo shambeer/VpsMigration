@@ -53,6 +53,19 @@ python -X utf8 scripts/qa/run.py
 
 При обрыве используйте команду `resume_command` из сохранённого `session.json`. Не запускайте новую установку поверх незавершённой операции. [Продолжение операции](scripts/migration/README.md#продолжение-операции).
 
+## README по разделам
+
+| Раздел | README |
+| --- | --- |
+| Документация и навигация | [docs/README.md](docs/README.md) |
+| Обзор инструментов | [scripts/README.md](scripts/README.md) |
+| Установка и миграция | [scripts/migration/README.md](scripts/migration/README.md) |
+| Тестирование | [scripts/qa/README.md](scripts/qa/README.md) |
+| Сборка и публикация | [scripts/release/README.md](scripts/release/README.md) |
+| Шаблоны конфигураций | [config/README.md](config/README.md) |
+| Образы контейнеров | [images/README.md](images/README.md) |
+| Совместимость старой стартовой страницы | [PUBLIC_README.md](scripts/migration/PUBLIC_README.md) |
+
 ## Документация
 
 | Задача | Документ |
