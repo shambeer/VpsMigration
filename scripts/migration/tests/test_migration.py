@@ -1,3 +1,4 @@
+from support import runtime_root
 import base64
 from contextlib import closing
 import io
@@ -94,14 +95,14 @@ class MigrationTests(unittest.TestCase):
 
     def setUp(self):
         self.repository = Path(__file__).resolve().parents[3]
-        parent = self.repository / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
         self.directory = Path(self.temporary.name).resolve()
-        self.assertTrue(self.directory.is_relative_to(self.repository.resolve()))
+        self.assertFalse(self.directory.is_relative_to(self.repository.resolve()))
 
     def tearDown(self):
-        self.assertTrue(self.directory.is_relative_to((self.repository / 'private-vpn').resolve()))
+        self.assertTrue(self.directory.is_relative_to(runtime_root().resolve()))
         self.temporary.cleanup()
 
     def test_filtered_bindings_are_private_without_mutating_source(self):

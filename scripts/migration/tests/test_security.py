@@ -1,3 +1,4 @@
+from support import runtime_root
 import json
 from pathlib import Path
 import sys
@@ -14,7 +15,7 @@ from vps_migration.server.maintenance import apt as system_apt
 
 class SecurityTests(unittest.TestCase):
     def setUp(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
         self.directory = Path(self.temporary.name).resolve()

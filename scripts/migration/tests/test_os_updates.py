@@ -1,3 +1,4 @@
+from support import runtime_root
 import json
 from pathlib import Path
 import sys
@@ -30,7 +31,7 @@ class OsUpdateTests(unittest.TestCase):
             execute.assert_not_called()
 
     def setUp(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
         self.directory = Path(self.temporary.name)

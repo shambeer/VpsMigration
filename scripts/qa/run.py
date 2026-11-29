@@ -11,8 +11,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE_POINTER = ROOT / '.private-root'
-PRIVATE_ROOT = Path(PRIVATE_POINTER.read_text(encoding='utf-8').strip()) if PRIVATE_POINTER.exists() else ROOT / 'private-vpn'
+sys.path.insert(0, str(ROOT / 'scripts'))
+from storage import private_root
+
+PRIVATE_ROOT = private_root(ROOT)
 DEFAULT_OUTPUT = PRIVATE_ROOT / 'qa'
 
 
@@ -26,6 +28,14 @@ def built_in_steps():
                                   '-s', 'scripts/migration/tests', '-p', path.name], 'timeout': 180})
     steps.append({'id': 'portable', 'group': 'local', 'kind': 'local',
                   'command': ['{python}', '-X', 'utf8', 'scripts/migration/build_portable.py'], 'timeout': 120})
+    steps.append({'id': 'checkout_hygiene', 'group': 'local', 'kind': 'local',
+                  'command': ['{python}', '-X', 'utf8', 'scripts/qa/audit.py'], 'timeout': 60})
+    for group in ['docs', 'quick']:
+        steps.append({'id': 'public_' + group, 'group': group, 'kind': 'local',
+                      'command': ['{python}', '-X', 'utf8', 'scripts/qa/audit.py'], 'timeout': 60})
+    steps.append({'id': 'qa_quick', 'group': 'quick', 'kind': 'local',
+                  'command': ['{python}', '-X', 'utf8', '-m', 'unittest', 'discover',
+                              '-s', 'scripts/qa', '-p', 'test_*.py'], 'timeout': 60})
     return steps
 
 
@@ -50,7 +60,7 @@ def validate_steps(steps):
         if type(timeout) is not int or not 1 <= timeout <= 7200:
             raise ValueError('Некорректный timeout')
         dependencies = step.get('depends_on', [])
-        if not isinstance(dependencies, list) or any(value not in identifiers for value in dependencies):
+        if not isinstance(dependencies, list) or any(not isinstance(value, str) or value not in identifiers for value in dependencies):
             raise ValueError('Зависимости должны ссылаться на предыдущие проверки')
         identifiers.add(identifier)
     return steps
@@ -62,6 +72,14 @@ def signature(steps):
              if path.is_file() and path.suffix in ['.py', '.in', '.json', '.ps1', '.sh']}
     paths.update((ROOT / 'scripts/qa').rglob('*.py'))
     paths.update((ROOT / 'scripts/release').rglob('*.py'))
+    paths.update((ROOT / 'scripts/dev').rglob('*.py'))
+    for base in ['docs', 'scripts', 'config', 'images']:
+        paths.update((ROOT / base).rglob('*.md'))
+    if (ROOT / 'scripts/storage.py').is_file():
+        paths.add(ROOT / 'scripts/storage.py')
+    for name in ['README.md', 'AGENTS.md', '.gitignore', 'scripts/qa/release.example.json']:
+        if (ROOT / name).is_file():
+            paths.add(ROOT / name)
     for step in steps:
         for argument in step['command']:
             candidate = Path(argument.replace('{root}', str(ROOT)))
@@ -105,6 +123,14 @@ def execute(steps, directory, allow_server=False, approved=(), previous=None):
     selected = steps
     prior = {}
     if previous is not None:
+        if not isinstance(previous, dict) or not isinstance(previous.get('results'), list):
+            raise ValueError('Некорректный предыдущий результат')
+        rows = previous['results']
+        if any(not isinstance(row, dict) or not isinstance(row.get('id'), str)
+               or row.get('status') not in ['passed', 'failed', 'blocked'] for row in rows):
+            raise ValueError('Некорректные записи предыдущего результата')
+        if len({row['id'] for row in rows}) != len(rows):
+            raise ValueError('Повторные записи предыдущего результата')
         if previous.get('plan_sha256') != fingerprint:
             raise ValueError('План или код изменился: нужен полный запуск выбранной группы')
         prior = {row['id']: row for row in previous['results']}
@@ -139,6 +165,8 @@ def execute(steps, directory, allow_server=False, approved=(), previous=None):
 
 
 def main():
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='Проверки с приватными журналами и коротким JSON-итогом')
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--group', default='local')
@@ -158,12 +186,18 @@ def main():
         if args.list:
             print(json.dumps([{'id': step['id'], 'kind': step['kind']} for step in steps]))
             return 0
+        if args.output.resolve().is_relative_to(ROOT):
+            raise ValueError('QA output must be outside the checkout')
         directory = args.output.resolve() / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
         directory.mkdir(parents=True)
         previous = json.loads(args.failed_only.read_text(encoding='utf-8')) if args.failed_only else None
         report = execute(steps, directory, args.allow_server, args.approve, previous)
         print(json.dumps({key: report[key] for key in ['success', 'passed', 'failed', 'blocked', 'executed', 'reused']}
-                         | {'summary': str(directory / 'summary.json')}, ensure_ascii=False))
+                         | {'summary': str(directory / 'summary.json'),
+                            'problems': [{'id': row['id'], 'status': row['status'],
+                                          'reason': row.get('reason', 'exit_code'),
+                                          'exit_code': row.get('exit_code')}
+                                         for row in report['results'] if row['status'] != 'passed'][:20]}, ensure_ascii=False))
         return 0 if report['success'] else 1
     except (ValueError, KeyError, TypeError, OSError):
         print(json.dumps({'success': False, 'error': 'Некорректный план, результат или путь; проверьте входные файлы'}, ensure_ascii=False))

@@ -1,3 +1,4 @@
+from support import runtime_root
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from vps_migration.core import common as c
 
 class MaintenanceCliTests(unittest.TestCase):
     def setUp(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
         self.directory = Path(self.temporary.name)

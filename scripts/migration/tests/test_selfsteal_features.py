@@ -1,3 +1,4 @@
+from support import runtime_root
 import base64
 import copy
 import io
@@ -94,7 +95,7 @@ class FullSelfStealTests(unittest.TestCase):
             self.assertNotIn('$request_uri', locations)
 
     def setUp(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
         self.root = Path(self.temporary.name)

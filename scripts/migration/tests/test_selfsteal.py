@@ -1,3 +1,4 @@
+from support import runtime_root
 import json
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ class SelfStealTests(unittest.TestCase):
             create.assert_called_once()
 
     def test_new_access_export_does_not_overwrite_old_profiles(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=parent) as directory, patch.object(c, 'ROOT', Path(directory)):
             clients = [{'id': role + '-id', 'email': role + '@local'} for role in ['personal', 'shared']]
@@ -105,7 +106,7 @@ class SelfStealTests(unittest.TestCase):
             selfsteal.install(self.request)
 
     def test_addition_keeps_legacy_configuration_and_publishes_only_entry_containers(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         legacy = {'HostConfig': {'PortBindings': {'443/tcp': [{'HostIp': '0.0.0.0', 'HostPort': '443'}]}},
                   'NetworkSettings': {'Networks': {'vps-stack-network': {}}}}

@@ -1,3 +1,4 @@
+from support import runtime_root
 import io
 import json
 from pathlib import Path
@@ -59,7 +60,7 @@ class RelayTests(unittest.TestCase):
             relay.selected_ports({**self.request, 'extra_tcp_ports': ['22;id']})
 
     def test_bundle_inspection_preserves_custom_ports_and_excludes_loopback_admin(self):
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         manifest = {'format': 1, 'containers': [{'Name': '/3x-ui', 'HostConfig': {
             'NetworkMode': 'bridge', 'PortBindings': {
@@ -106,7 +107,7 @@ class RelayTests(unittest.TestCase):
     def test_bundle_new_ports_do_not_displace_amnezia_or_drift_on_restore(self):
         import tarfile
         import tempfile
-        parent = Path(__file__).resolve().parents[3] / 'private-vpn/server-settings/tools/test-runtime'
+        parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         for existing, expected in [(None, 8444), (8445, 8445)]:
             containers = [{'Name': '/amnezia-xray', 'HostConfig': {'NetworkMode': 'bridge',

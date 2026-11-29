@@ -3,13 +3,16 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import urllib.error
 
 from github_api import api, credentials
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from storage import private_root as resolve_private_root
 SOURCE_NAMES = ['build_portable.py', 'migrate.py', 'remote.py', 'deploy.ps1', 'deploy.sh',
-                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
+                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/support.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
 LEGACY_PATHS = {'scripts/migration/' + name for name in [
     'common.py', 'console.py', 'topology.py', 'relay.py', 'selfsteal.py', 'stack.py', 'snapshot.py',
     'portable.py', 'run.ps1.in', 'run.sh.in']}
@@ -25,14 +28,18 @@ def public_sources():
     for name in SOURCE_NAMES + packaged:
         path = 'scripts/migration/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for name in ['run.py', 'test_runner.py', 'README.md', 'release.example.json']:
+    for name in ['run.py', 'audit.py', 'test_runner.py', 'test_contracts.py', 'test_deep_contracts.py', 'test_assist.py', 'README.md', 'release.example.json']:
         path = 'scripts/qa/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
+    for name in ['assist.py', 'collect.py', 'reports.py', 'remote.py', 'README.md']:
+        path = 'scripts/dev/' + name
+        sources[path] = (ROOT / path).read_text(encoding='utf-8')
+    sources['scripts/storage.py'] = (ROOT / 'scripts/storage.py').read_text(encoding='utf-8')
     sources['scripts/README.md'] = (ROOT / 'scripts/README.md').read_text(encoding='utf-8')
     for name in ['github_api.py', 'publish.py', 'README.md']:
         path = 'scripts/release/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for path in ['AGENTS.md', 'docs/agent-context.md', 'docs/README.md', 'config/README.md', 'images/README.md', 'docs/functional-requirements.md', 'docs/ports.md', 'docs/reports/guide-coverage-20261128.md', 'docs/reports/sub-store-compatibility-20261128.md', 'docs/reports/linux-audit-20261128.md', 'docs/reports/verified-status-20261128.md']:
+    for path in ['AGENTS.md', 'docs/agent-context.md', 'docs/storage.md', 'docs/README.md', 'config/README.md', 'images/README.md', 'docs/functional-requirements.md', 'docs/ports.md', 'docs/reports/guide-coverage-20261128.md', 'docs/reports/sub-store-compatibility-20261128.md', 'docs/reports/linux-audit-20261128.md', 'docs/reports/verified-status-20261128.md']:
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     for path, content in sources.items():
         if re.search(r'-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|(?i:github_pat_|ghp_)[A-Za-z0-9_]{20,}', content):
@@ -54,6 +61,16 @@ def main():
     assets = ['vps-migration.pyz', 'vps-migration.pyz.sha256', 'run.sh', 'run.ps1']
     if release['release_assets'] != assets:
         raise RuntimeError('Unexpected release assets')
+    for name in assets:
+        path = directory / name
+        if not path.is_file() or path.is_symlink():
+            raise RuntimeError('Missing or unsafe release asset: ' + name)
+    checksum = (directory / 'vps-migration.pyz.sha256').read_text(encoding='utf-8').split()
+    if not checksum or checksum[0] != release['sha256']:
+        raise RuntimeError('Checksum asset mismatch')
+    for name in ['run.sh', 'run.ps1']:
+        if release['sha256'] not in (directory / name).read_text(encoding='utf-8'):
+            raise RuntimeError('Launcher does not pin the package hash: ' + name)
     if not args.publish:
         print(json.dumps({'repository': release['repository'], 'source_files': sorted(sources), 'assets': assets}))
         return
@@ -116,10 +133,7 @@ def main():
         current_release = api(token, 'PATCH', base + '/releases/' + str(current_release['id']), {'draft': False})
     report = {'repository_url': repository['html_url'], 'release_url': current_release['html_url'],
               'source_commit': parent, 'tag': release['tag'], 'sha256': release['sha256'], 'assets': assets}
-    pointer = ROOT / '.private-root'
-    private_root = Path(pointer.read_text(encoding='utf-8').strip()) if pointer.exists() else ROOT / 'private-vpn'
-    if not private_root.is_absolute():
-        raise RuntimeError('Private root must be an absolute path')
+    private_root = resolve_private_root(ROOT)
     destination = private_root / 'server-settings/metadata/repository/published-public-migrator.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

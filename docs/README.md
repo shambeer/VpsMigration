@@ -8,6 +8,8 @@
 - [Подписки и передача доступов](reports/verified-status-20261128.md).
 - [Совместимость Sub-Store](reports/sub-store-compatibility-20261128.md).
 
+- [Хранение приватных данных вне checkout](storage.md).
+
 ## Разработчику
 
 - [Архитектура и порядок чтения](agent-context.md).
