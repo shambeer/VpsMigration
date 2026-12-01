@@ -28,3 +28,5 @@
 - [Разбор оставшихся предупреждений Ruff](ruff-review.md).
 
 - [Локальная проверка устойчивости миграции](migration-audit.md).
+
+- [Разбор configs-for-vpn и клиентские политики](upstream-configs-review.md).

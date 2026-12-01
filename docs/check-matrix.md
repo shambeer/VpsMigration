@@ -49,3 +49,7 @@ CI запускает тесты/сборку/smoke на push и pull_request. �
 - [Bandit](https://bandit.readthedocs.io/en/latest/man/bandit.html).
 - [pip-audit](https://github.com/pypa/pip-audit).
 - [GitHub Actions для Python](https://docs.github.com/en/actions/tutorials/build-and-test-code/python).
+
+## Клиентские политики FR-44–47
+
+test_client_json.py проверяет восемью тестами RU/BitTorrent direct, отсутствие SSH bypass, full-tunnel override, block/DNS приоритет, конкретный резерв и одинаковый адрес, валидацию путей/политики, сохранность XHTTP/исходников, совместимость whitelist geodata и отдельную выдачу неподдерживаемых форматов. Это не реальный failover и не телефонный тест.

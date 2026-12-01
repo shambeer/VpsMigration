@@ -20,6 +20,11 @@ def routing(options):
         'RouteOrder': 'block-proxy-direct', 'DirectSites': ['geosite:private', *['domain:' + domain for domain in options['direct_domains']]],
         'DirectIp': ['geoip:private', *options['direct_networks']], 'ProxySites': [], 'ProxyIp': [],
         'BlockSites': [], 'BlockIp': [], 'DomainStrategy': 'IPIfNonMatch', 'FakeDNS': 'false'}
+    if options.get('client_policy', {}).get('direct_ru'):
+        result['DirectSites'].extend(['regexp:\\.ru$', 'regexp:\\.su$', 'regexp:\\.xn--p1ai$'])
+        if not options['guide_whitelist']:
+            result['DirectSites'].append('geosite:category-ru')
+            result['DirectIp'].append('geoip:ru')
     if options['guide_whitelist']:
         result['Geositeurl'] = 'https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geosite@202610120948/release/geosite.dat'
         result['Geoipurl'] = 'https://cdn.jsdelivr.net/gh/hydraponique/roscomvpn-geoip@202611231224/release/geoip.dat'
@@ -49,6 +54,9 @@ def export(request, state, options):
         c.write(directory / 'subscriptions/base64.txt', content + '\n')
         url = 'https://' + request['domain'] + ':' + str(c.selfsteal_port(request)) + '/sub/' + token
         c.export_access(role, 'subscription', link=url)
+        if options.get('xray_json'):
+            from vps_migration.server.selfsteal_features import client_json
+            client_json.export(directory, options.get('client_policy'))
         profile = routing(options)
         encoded = base64.b64encode(json.dumps(profile, separators=(',', ':')).encode()).decode()
         for application in ['happ', 'incy']:

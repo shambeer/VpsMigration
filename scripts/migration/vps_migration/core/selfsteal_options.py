@@ -21,17 +21,21 @@ def validate(value=None):
     if not isinstance(value, dict):
         raise ValueError('Настройки Self-Steal должны быть JSON-объектом')
     allowed = {'sub_store', 'warp', 'reality', 'subscriptions', 'xhttp', 'warp_path', 'site_directory',
-               'additional_domains', 'direct_domains', 'direct_networks', 'guide_whitelist', 'tls_port', 'reality_port'}
+               'additional_domains', 'direct_domains', 'direct_networks', 'guide_whitelist', 'tls_port', 'reality_port', 'xray_json', 'client_policy'}
     if set(value) - allowed:
         raise ValueError('Неизвестная настройка Self-Steal')
     result: dict[str, Any] = {'sub_store': False, 'warp': True, 'reality': True, 'subscriptions': True, 'guide_whitelist': False,
-              'additional_domains': [], 'direct_domains': [], 'direct_networks': []}
+              'additional_domains': [], 'direct_domains': [], 'direct_networks': [], 'xray_json': False, 'client_policy': {}}
     result.update(value)
-    for key in ['sub_store', 'warp', 'reality', 'subscriptions', 'guide_whitelist']:
+    for key in ['sub_store', 'warp', 'reality', 'subscriptions', 'guide_whitelist', 'xray_json']:
         if not isinstance(result[key], bool):
             raise ValueError('Настройка ' + key + ' должна быть true/false')
     if result['sub_store'] and not result['subscriptions']:
         raise ValueError('Sub-Store требует включённых subscriptions')
+    from vps_migration.server.selfsteal_features.client_json import validate_policy
+    result['client_policy'] = validate_policy(result['client_policy'])
+    if result['xray_json'] and not result['subscriptions']:
+        raise ValueError('Xray JSON требует subscriptions')
     xhttp = value.get('xhttp', {})
     if not isinstance(xhttp, dict) or set(xhttp) - (set(DEFAULT_XHTTP) | {'path', 'sessionIDTable'}):
         raise ValueError('Неизвестный параметр XHTTP')

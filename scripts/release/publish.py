@@ -13,7 +13,7 @@ from storage import private_root as resolve_private_root
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_NAMES = ['build_portable.py', 'migrate.py', 'remote.py', 'deploy.ps1', 'deploy.sh',
-                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/support.py', 'tests/test_ssh.py', 'tests/test_snapshot.py', 'tests/test_restored_services.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
+                'PUBLIC_README.md', 'README.md', 'tests/test_migration.py', 'tests/support.py', 'tests/test_ssh.py', 'tests/test_snapshot.py', 'tests/test_client_json.py', 'tests/test_restored_services.py', 'tests/test_relay.py', 'tests/test_selfsteal.py', 'tests/test_security.py', 'tests/test_os_updates.py', 'tests/test_cleanup.py', 'tests/test_maintenance_cli.py', 'tests/test_resume.py', 'tests/test_selfsteal_features.py', 'selfsteal.example.json']
 LEGACY_PATHS = {'scripts/migration/' + name for name in [
     'common.py', 'console.py', 'topology.py', 'relay.py', 'selfsteal.py', 'stack.py', 'snapshot.py',
     'portable.py', 'run.ps1.in', 'run.sh.in']}
@@ -35,7 +35,7 @@ def public_sources():
     for name in ['assist.py', 'collect.py', 'reports.py', 'remote.py', 'README.md']:
         path = 'scripts/dev/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md', 'docs/migration-audit.md', 'shambeer-quality-progress.md']:
+    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md', 'docs/migration-audit.md', 'docs/upstream-configs-review.md', 'shambeer-quality-progress.md']:
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     sources['scripts/storage.py'] = (ROOT / 'scripts/storage.py').read_text(encoding='utf-8')
     sources['scripts/README.md'] = (ROOT / 'scripts/README.md').read_text(encoding='utf-8')
