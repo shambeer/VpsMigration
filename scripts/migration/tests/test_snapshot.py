@@ -101,6 +101,27 @@ class SnapshotValidationTests(unittest.TestCase):
         self.assertEqual(payload['Env'], [])
         self.assertEqual(payload['ExposedPorts'], {})
 
+    def test_volume_archive_links_cannot_escape_volume_root(self):
+        cases = [('data/link', '../../outside', tarfile.SYMTYPE, False),
+                 ('data/link', '../outside', tarfile.LNKTYPE, False),
+                 ('data/link', '/etc/passwd', tarfile.SYMTYPE, False),
+                 ('data/link', '../wal', tarfile.SYMTYPE, True),
+                 ('data/link', 'data/value', tarfile.LNKTYPE, True)]
+        with tempfile.TemporaryDirectory(dir=runtime_root()) as temporary:
+            for index, (name, destination, kind, allowed) in enumerate(cases):
+                archive = Path(temporary) / (str(index) + '.tar')
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                member.linkname = destination
+                with tarfile.open(archive, 'w') as output:
+                    output.addfile(member)
+                with self.subTest(destination=destination):
+                    if allowed:
+                        snapshot.validate_host_archive(archive, ['/'])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            snapshot.validate_host_archive(archive, ['/'])
+
     def test_valid_manifest_is_accepted_without_docker(self):
         with patch.object(c, 'api') as api:
             snapshot.validate_manifest(self.manifest())

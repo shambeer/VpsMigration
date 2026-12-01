@@ -319,7 +319,16 @@ def rewrite_host_settings(manifest, request):
                     connection.execute('UPDATE inbounds SET stream_settings=? WHERE id=?', (json.dumps(updated), rowid))
 
 
-def start_restored(manifest, request):
+def start_restored(manifest, request, job=None):
+    journal = job / 'service-restore-progress.json' if job is not None else None
+    if journal is not None and journal.exists():
+        raise RuntimeError('Запуск служб уже начинался; проверьте service-restore-progress.json')
+    state: dict[str, Any] = {'stage': 'prepared', 'running': [], 'complete': False}
+    def stage(name):
+        state['stage'] = name
+        if journal is not None:
+            c.write(journal, state)
+    stage('prepared')
     order = ['3dp-postgres', 'amnezia-xray', 'amnezia-awg2', 'amnezia-telemt', '3x-ui', '3dp-backend', '3dp-frontend', 'vpn-sub-store',
              *selfsteal.NAMES]
     names = [item['Name'].lstrip('/') for item in manifest['containers']]
@@ -327,6 +336,7 @@ def start_restored(manifest, request):
         if name not in names:
             continue
         if name == '3dp-backend':
+            stage('database-before-backend')
             for _attempt in range(60):
                 result = c.run(['docker', 'exec', '3dp-postgres', 'sh', '-c',
                     'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
@@ -335,8 +345,21 @@ def start_restored(manifest, request):
                 time.sleep(2)
             else:
                 raise RuntimeError('Восстановленный PostgreSQL не готов')
+        stage('start:' + name)
         c.run(['docker', 'start', name])
+        stage('inspect:' + name)
+        inspection = c.docker_json('inspect', name)
+        if not isinstance(inspection, list) or len(inspection) != 1 or not isinstance(inspection[0], dict):
+            raise RuntimeError('Некорректный результат проверки запущенного контейнера')
+        status = inspection[0].get('State')
+        if (not isinstance(status, dict) or status.get('Running') is not True
+                or status.get('Restarting') is True
+                or (isinstance(status.get('Health'), dict) and status['Health'].get('Status') == 'unhealthy')):
+            raise RuntimeError('Восстановленный контейнер не работает: ' + name)
+        state['running'].append(name)
+        stage('running:' + name)
         if name == '3dp-postgres':
+            stage('database-ready')
             for _attempt in range(60):
                 ready = c.run(['docker', 'exec', name, 'sh', '-c', 'pg_isready -U "${POSTGRES_USER:-postgres}"'], check=False)
                 if ready.returncode == 0:
@@ -344,10 +367,14 @@ def start_restored(manifest, request):
                 time.sleep(2)
             else:
                 raise RuntimeError('Восстановленная база не готова')
+            stage('rewrite-database')
             rewrite_database(manifest, request)
         original = next(item for item in manifest['containers'] if item['Name'].lstrip('/') == name)
         policy = original['HostConfig']['RestartPolicy']['Name'] or 'unless-stopped'
+        stage('restart-policy:' + name)
         c.run(['docker', 'update', '--restart=' + policy, name])
+    state['complete'] = True
+    stage('complete')
 
 
 def database_sql(query):
@@ -905,7 +932,7 @@ def main():
                 item['Name'].lstrip('/') == 'vpn-edge' for item in manifest['containers'])
             rewrite_host_settings(manifest, request)
             snapshot.restore_containers(manifest, request, job)
-            start_restored(manifest, request)
+            start_restored(manifest, request, job)
             export_existing_xray(request)
             export_existing_awg(request)
             export_existing_telemt(request)

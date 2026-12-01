@@ -286,6 +286,9 @@ def validate_host_archive(path, roots):
                 if member.linkname.startswith('/'):
                     raise RuntimeError('Абсолютная ссылка в архиве запрещена')
                 target = member.linkname if member.islnk() else posixpath.join(posixpath.dirname(member.name), member.linkname)
+                relative = posixpath.normpath(target)
+                if relative == '..' or relative.startswith('../'):
+                    raise RuntimeError('Ссылка выходит за границы архива')
                 resolved = PurePosixPath(posixpath.normpath('/' + target))
                 if not any(resolved.is_relative_to(root) for root in allowed):
                     raise RuntimeError('Ссылка выходит за заявленные каталоги')
@@ -380,6 +383,8 @@ def load_bundle(path, job):
         raise RuntimeError('В копии отсутствует архив тома')
     if shutil.disk_usage(destination).free < manifest['required_unpacked_bytes'] * 1.3 + 1024 ** 3:
         raise RuntimeError('Недостаточно диска для распаковки образов и данных')
+    for name in manifest['volumes']:
+        validate_host_archive(destination / 'volumes' / (name + '.tar.gz'), ['/'])
     return destination, manifest
 
 
