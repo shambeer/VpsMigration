@@ -70,3 +70,7 @@ RU означает соответствие выбранным доменным
 - [Observatory Xray](https://xtls.github.io/en/config/observatory.html).
 
 Серверные порты, контейнеры, DNS-записи домена и действующие ссылки доступа в этом этапе не менялись.
+
+## Подтверждение реализации
+
+Код опубликован в релизе [migration-f806bde5972ddc38](https://github.com/shambeer/VpsMigration/releases/tag/migration-f806bde5972ddc38). Восемь регрессий и полный QA прошли; [CI исходников](https://github.com/shambeer/VpsMigration/actions/runs/46764969297) успешен. Синтетические конфиги full-tunnel, RU/BitTorrent direct и reserve приняты существующим Xray через run -test -format json. Это проверка схемы одного ядра, а не фактического переключения на резерв или телефона. Скачанные assets сверены с локальной сборкой; опубликованный pyz и Bash на Linux прошли --check.
