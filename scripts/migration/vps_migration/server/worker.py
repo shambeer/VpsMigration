@@ -904,7 +904,7 @@ def main():
             request['self_steal'] = request.get('self_steal') or any(
                 item['Name'].lstrip('/') == 'vpn-edge' for item in manifest['containers'])
             rewrite_host_settings(manifest, request)
-            snapshot.restore_containers(manifest, request)
+            snapshot.restore_containers(manifest, request, job)
             start_restored(manifest, request)
             export_existing_xray(request)
             export_existing_awg(request)

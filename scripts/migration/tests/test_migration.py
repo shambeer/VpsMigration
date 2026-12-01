@@ -312,7 +312,7 @@ class MigrationTests(unittest.TestCase):
              patch.object(migrate, 'action') as action, patch.object(migrate, 'background_action',
                 side_effect=lambda host, job, operation, result: operations.append((host.address, operation))), \
              patch.object(migrate.Connection, 'ssh', return_value=b'0'), \
-             patch.object(migrate.Connection, 'download'), patch.object(c, 'safe_extract'), \
+             patch.object(migrate.Connection, 'download'), patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract'), \
              patch.object(migrate.shutil, 'which', return_value='tool'):
             migrate.main()
         self.assertEqual(operations, [('1.1.1.1', 'relay'), ('8.8.8.8', 'deploy')])
@@ -441,7 +441,7 @@ class MigrationTests(unittest.TestCase):
         with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
              patch.object(c, 'run') as run, \
              patch.object(c, 'api', side_effect=[{'Volumes': [{'Name': 'existing-data'}]}, []]) as api, \
-             patch.object(c, 'safe_extract') as extract:
+             patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract') as extract:
             with self.assertRaisesRegex(RuntimeError, 'существует том'):
                 snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
         run.assert_not_called()
@@ -452,7 +452,7 @@ class MigrationTests(unittest.TestCase):
         manifest: dict[str, object] = {'volumes': {}, 'networks': {}}
         with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
              patch.object(c, 'api', side_effect=RuntimeError('Docker unavailable')), \
-             patch.object(c, 'run') as run, patch.object(c, 'safe_extract') as extract:
+             patch.object(c, 'run') as run, patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract') as extract:
             with self.assertRaisesRegex(RuntimeError, 'Docker unavailable'):
                 snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)
         run.assert_not_called()
@@ -477,7 +477,7 @@ class MigrationTests(unittest.TestCase):
         with patch.object(snapshot, 'load_bundle', return_value=(self.directory, manifest)), \
              patch.object(snapshot, 'Path', side_effect=lambda value: acme if value == '/etc/letsencrypt' else actual_path(value)), \
              patch.object(c, 'api', side_effect=[{'Volumes': []}, []]), \
-             patch.object(c, 'safe_extract'), patch.object(c, 'run') as run, \
+             patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract'), patch.object(c, 'run') as run, \
              patch.object(snapshot.shutil, 'move') as move:
             with self.assertRaisesRegex(RuntimeError, 'путь восстановления'):
                 snapshot.restore(self.directory / 'bundle.tar.gz', self.directory)

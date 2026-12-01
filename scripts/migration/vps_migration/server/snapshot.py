@@ -1,11 +1,13 @@
 from typing import Any
 import copy
+import ipaddress
 import base64
 import datetime
 import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import posixpath
 import re
 import shutil
 import subprocess
@@ -198,6 +200,97 @@ def backup(request, job):
     return result
 
 
+def validate_container(container):
+    if not isinstance(container, dict):
+        raise RuntimeError('Некорректный контейнер')
+    for key in ['Config', 'HostConfig', 'NetworkSettings']:
+        if not isinstance(container.get(key), dict):
+            raise RuntimeError('Некорректный раздел контейнера: ' + key)
+    config, host = container['Config'], container['HostConfig']
+    environment = config.get('Env')
+    if environment is not None and (not isinstance(environment, list) or
+            any(not isinstance(value, str) or '=' not in value for value in environment)):
+        raise RuntimeError('Некорректный Env контейнера')
+    if config.get('ExposedPorts') is not None and not isinstance(config['ExposedPorts'], dict):
+        raise RuntimeError('Некорректный ExposedPorts')
+    if not isinstance(host.get('NetworkMode'), str) or not host['NetworkMode']:
+        raise RuntimeError('Некорректный NetworkMode')
+    policy = host.get('RestartPolicy')
+    if not isinstance(policy, dict) or policy.get('Name') not in ['', 'no', 'always', 'unless-stopped', 'on-failure']:
+        raise RuntimeError('Некорректный RestartPolicy')
+    bindings = host.get('PortBindings')
+    if bindings is None:
+        bindings = {}
+    if not isinstance(bindings, dict):
+        raise RuntimeError('Некорректные PortBindings')
+    for port, values in bindings.items():
+        if not isinstance(port, str) or not re.fullmatch(r'[0-9]+/(tcp|udp|sctp)', port):
+            raise RuntimeError('Некорректный порт контейнера')
+        if not 1 <= int(port.split('/')[0]) <= 65535:
+            raise RuntimeError('Порт контейнера вне диапазона')
+        if values is not None and (not isinstance(values, list) or any(
+                not isinstance(value, dict) or not isinstance(value.get('HostPort'), str)
+                or not value['HostPort'].isdigit() or not 1 <= int(value['HostPort']) <= 65535
+                or not isinstance(value.get('HostIp', ''), str) for value in values)):
+            raise RuntimeError('Некорректная публикация порта')
+    networks = container['NetworkSettings'].get('Networks')
+    if not isinstance(networks, dict) or (not networks and host['NetworkMode'] not in ['host', 'none']):
+        raise RuntimeError('Некорректный список сетей контейнера')
+    for name, settings in networks.items():
+        if not isinstance(name, str) or not isinstance(settings, dict):
+            raise RuntimeError('Некорректные настройки сети')
+        aliases = settings.get('Aliases')
+        if aliases is not None and (not isinstance(aliases, list) or any(not isinstance(value, str) for value in aliases)):
+            raise RuntimeError('Некорректные сетевые aliases')
+        if settings.get('IPAddress') not in [None, '']:
+            if not isinstance(settings['IPAddress'], str):
+                raise RuntimeError('Некорректный внутренний IPv4')
+            try:
+                ipaddress.IPv4Address(settings['IPAddress'])
+            except ValueError as error:
+                raise RuntimeError('Некорректный внутренний IPv4') from error
+    mounts = container.get('Mounts')
+    if not isinstance(mounts, list):
+        raise RuntimeError('Некорректный список mounts')
+    destinations = set()
+    for mount in mounts:
+        if not isinstance(mount, dict) or mount.get('Type') not in ['bind', 'volume', 'tmpfs']:
+            raise RuntimeError('Некорректный mount')
+        destination = mount.get('Destination')
+        if not isinstance(destination, str) or not PurePosixPath(destination).is_absolute() or '..' in PurePosixPath(destination).parts:
+            raise RuntimeError('Некорректная цель mount')
+        if destination in destinations:
+            raise RuntimeError('Повторная цель mount')
+        destinations.add(destination)
+        if mount['Type'] == 'tmpfs':
+            continue
+        if type(mount.get('RW')) is not bool:
+            raise RuntimeError('Некорректные права mount')
+        source = mount.get('Name') if mount['Type'] == 'volume' else mount.get('Source')
+        if not isinstance(source, str) or not source:
+            raise RuntimeError('Некорректный источник mount')
+        if mount['Type'] == 'volume' and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', source):
+            raise RuntimeError('Некорректное имя тома')
+        if mount['Type'] == 'bind' and (not PurePosixPath(source).is_absolute() or '..' in PurePosixPath(source).parts):
+            raise RuntimeError('Некорректный bind mount')
+
+
+def validate_host_archive(path, roots):
+    allowed = [PurePosixPath(name) for name in roots]
+    with tarfile.open(path) as archive:
+        for member in archive:
+            logical = PurePosixPath('/' + member.name)
+            if member.name.startswith('/') or '..' in logical.parts or not any(logical.is_relative_to(root) for root in allowed):
+                raise RuntimeError('Архив содержит путь вне заявленных каталогов')
+            if member.issym() or member.islnk():
+                if member.linkname.startswith('/'):
+                    raise RuntimeError('Абсолютная ссылка в архиве запрещена')
+                target = member.linkname if member.islnk() else posixpath.join(posixpath.dirname(member.name), member.linkname)
+                resolved = PurePosixPath(posixpath.normpath('/' + target))
+                if not any(resolved.is_relative_to(root) for root in allowed):
+                    raise RuntimeError('Ссылка выходит за заявленные каталоги')
+
+
 def validate_manifest(manifest):
     if not isinstance(manifest, dict):
         raise RuntimeError('Некорректный manifest')
@@ -217,6 +310,7 @@ def validate_manifest(manifest):
     for item in containers:
         if not isinstance(item.get('Name'), str) or not item['Name'].startswith('/'):
             raise RuntimeError('Некорректное имя контейнера')
+        validate_container(item)
         names.append(item['Name'][1:])
         for field, expected in [('Config', dict), ('HostConfig', dict), ('Mounts', list), ('NetworkSettings', dict)]:
             if not isinstance(item.get(field), expected):
@@ -309,6 +403,7 @@ def restore(path, job):
         if any(item['Name'] == name for item in networks):
             raise RuntimeError('На целевом сервере уже существует сеть: ' + name)
     host_stage = job / 'host-stage'
+    validate_host_archive(directory / 'host.tar.gz', manifest['host_roots'])
     c.safe_extract(directory / 'host.tar.gz', host_stage)
     letsencrypt_backup = False
     for name in manifest['host_roots']:
@@ -368,7 +463,18 @@ def restore(path, job):
     return manifest
 
 
-def restore_containers(manifest, request):
+def restore_containers(manifest, request, job=None):
+    for container in manifest['containers']:
+        validate_container(container)
+    progress: dict[str, Any] = {'stage': 'prepared', 'created': [], 'complete': False}
+    journal = job / 'container-restore-progress.json' if job is not None else None
+    if journal is not None and journal.exists():
+        raise RuntimeError('Создание контейнеров уже начиналось; проверьте container-restore-progress.json')
+    def stage(name):
+        progress['stage'] = name
+        if journal is not None:
+            c.write(journal, progress)
+    stage('prepared')
     for original in manifest['containers']:
         name = original['Name'].lstrip('/')
         config = copy.deepcopy(original['Config'])
@@ -425,9 +531,9 @@ def restore_containers(manifest, request):
             primary = next(iter(networks))
             host['NetworkMode'] = primary
         payload = {**config, 'HostConfig': host}
-        payload['ExposedPorts'] = {**config.get('ExposedPorts', {}), **{key: {} for key in host.get('PortBindings', {})}}
+        payload['ExposedPorts'] = {**(config.get('ExposedPorts') or {}), **{key: {} for key in host.get('PortBindings', {})}}
         environment = []
-        for item in config.get('Env', []):
+        for item in config.get('Env') or []:
             key, separator, value = item.partition('=')
             if not any(word in key.lower() for word in ['password', 'secret', 'token', 'key', 'login', 'user']):
                 value = value.replace(manifest['source_ip'], request['ip']).replace(manifest['source_domain'], request['domain'])
@@ -435,12 +541,19 @@ def restore_containers(manifest, request):
         payload['Env'] = environment
         if primary in networks and primary not in ['bridge', 'host', 'none']:
             payload['NetworkingConfig'] = {'EndpointsConfig': {primary: endpoint(networks[primary])}}
+        stage('create-container:' + name)
         created = c.api('POST', '/containers/create?name=' + quote(name, safe=''), payload)
+        if not isinstance(created, dict) or not isinstance(created.get('Id'), str) or not created['Id']:
+            raise RuntimeError('Docker не вернул идентификатор созданного контейнера')
+        progress['created'].append({'name': name, 'id': created['Id']})
+        stage('container-created:' + name)
         for network, settings in networks.items():
             if network != primary:
+                stage('connect-network:' + name + ':' + network)
                 c.api('POST', '/networks/' + quote(network, safe='') + '/connect',
                       {'Container': created['Id'], 'EndpointConfig': {} if network == 'bridge' else endpoint(settings)})
 
+    stage('link-panels')
     if c.network_profile(request) == 'filtered' or request.get('self_steal') or request.get('relay_ip'):
         names = {item['Name'].lstrip('/') for item in manifest['containers']}
         if {'3dp-backend', '3x-ui'}.issubset(names):
@@ -457,6 +570,9 @@ def restore_containers(manifest, request):
                     c.api('POST', '/networks/' + network + '/connect', {'Container': '3dp-backend', 'EndpointConfig': {}})
                 c.api('POST', '/networks/' + quote(network, safe='') + '/connect',
                       {'Container': '3x-ui', 'EndpointConfig': {'Aliases': ['3x-ui']}})
+
+    progress['complete'] = True
+    stage('complete')
 
 
 def endpoint(settings):
