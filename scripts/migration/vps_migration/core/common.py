@@ -199,6 +199,8 @@ def safe_extract(archive, destination):
             if filtered is None:
                 raise ValueError('Фильтр архива отклонил файл')
             result = filtered.replace(uid=member.uid, gid=member.gid)
+            if member.isdir():
+                result.mode = member.mode & 0o755
             result.uname = ''
             result.gname = ''
             return result

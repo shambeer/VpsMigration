@@ -1,6 +1,7 @@
 from typing import Any
 from support import runtime_root
 import json
+import os
 import base64
 import tarfile
 from pathlib import Path
@@ -26,6 +27,40 @@ class SecurityTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX directory modes required')
+    def test_directory_modes_survive_private_umask_during_real_extraction(self):
+        archive = self.directory / 'directory-modes.tar'
+        with tarfile.open(archive, 'w') as output:
+            for name, mode in [('public', 0o755), ('private', 0o700)]:
+                member = tarfile.TarInfo(name)
+                member.type = tarfile.DIRTYPE
+                member.mode = mode
+                if sys.platform != 'win32':
+                    member.uid = os.getuid()
+                    member.gid = os.getgid()
+                output.addfile(member)
+        previous = os.umask(0o077)
+        try:
+            c.safe_extract(archive, self.directory / 'restored')
+        finally:
+            os.umask(previous)
+        self.assertEqual((self.directory / 'restored/public').stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.directory / 'restored/private').stat().st_mode & 0o777, 0o700)
+
+    def test_archive_directory_filter_preserves_safe_traversal_permissions(self):
+        from unittest.mock import MagicMock
+        for original_mode, expected_mode in [(0o755, 0o755), (0o700, 0o700), (0o7755, 0o755)]:
+            member = tarfile.TarInfo('directory')
+            member.type = tarfile.DIRTYPE
+            member.mode = original_mode
+            source = MagicMock()
+            with self.subTest(mode=original_mode), patch.object(c.tarfile, 'open') as opening:
+                opening.return_value.__enter__.return_value = source
+                c.safe_extract(self.directory / 'archive.tar', self.directory / 'out')
+            checked = source.extractall.call_args.kwargs['filter']
+            restored = checked(member, str(self.directory / 'out'))
+            self.assertEqual(restored.mode, expected_mode)
 
     def test_sql_text_keeps_injection_payload_inside_base64_literal(self):
         payload = "'; DROP TABLE setting; --\nПривет\\value"
