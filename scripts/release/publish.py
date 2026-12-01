@@ -35,7 +35,7 @@ def public_sources():
     for name in ['assist.py', 'collect.py', 'reports.py', 'remote.py', 'README.md']:
         path = 'scripts/dev/' + name
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
-    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md', 'docs/migration-audit.md']:
+    for path in ['requirements-quality.txt', '.pre-commit-config.yaml', '.github/workflows/checks.yml', 'docs/check-matrix.md', 'docs/quality-progress.md', 'docs/work-plan.md', 'docs/ruff-review.md', 'docs/migration-audit.md', 'shambeer-quality-progress.md']:
         sources[path] = (ROOT / path).read_text(encoding='utf-8')
     sources['scripts/storage.py'] = (ROOT / 'scripts/storage.py').read_text(encoding='utf-8')
     sources['scripts/README.md'] = (ROOT / 'scripts/README.md').read_text(encoding='utf-8')
@@ -118,7 +118,8 @@ def main():
             'tag_name': release['tag'], 'target_commitish': parent, 'name': 'Portable VPN migrator', 'draft': True,
             'body': 'Linux curl and Windows PowerShell launchers with pinned SHA-256 package verification.\n\n'
                     'No server credentials, backups or original repository history are included.\n\n'
-                    'Local checks passed. Full deployment and the two-server relay chain on clean Linux VPSs have not yet been tested.\n\n'
+                    'Automated tests and smoke checks passed on Windows and Linux. Restore preserves safe directory traversal permissions under a private umask.\n\n'
+                    'Service restore was tested in an existing Linux environment. Fresh OS deployment and the two-server relay chain on clean VPSs have not yet been tested.\n\n'
                     'Package SHA-256: `' + release['sha256'] + '`'})
     present = {item['name']: item for item in current_release.get('assets', [])}
     if set(present) - set(assets):
