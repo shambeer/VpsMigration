@@ -94,6 +94,9 @@ class MigrationTests(unittest.TestCase):
             snapshot.host_roots(containers)
 
     def setUp(self):
+        terminal = patch('sys.stdin.isatty', return_value=True)
+        terminal.start()
+        self.addCleanup(terminal.stop)
         self.repository = Path(__file__).resolve().parents[3]
         parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)

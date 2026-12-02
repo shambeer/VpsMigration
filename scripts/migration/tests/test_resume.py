@@ -17,6 +17,9 @@ from vps_migration.server import execution
 
 class ResumeTests(unittest.TestCase):
     def setUp(self):
+        terminal = patch('sys.stdin.isatty', return_value=True)
+        terminal.start()
+        self.addCleanup(terminal.stop)
         parent = runtime_root()
         parent.mkdir(parents=True, exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(dir=parent)
