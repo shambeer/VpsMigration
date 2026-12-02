@@ -10,6 +10,12 @@ def section(title):
     print('╰' + '─' * WIDTH + '╯', flush=True)
 
 
+def note(message, *, flush=True):
+    for paragraph in str(message).splitlines() or ['']:
+        for line in textwrap.wrap(paragraph.strip(), WIDTH - 4, break_long_words=False) or ['']:
+            print('  ' + line, flush=flush)
+
+
 def menu(title, options):
     section(title)
     for number, label in options:

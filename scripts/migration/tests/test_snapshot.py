@@ -1,5 +1,7 @@
 from support import runtime_root
 import copy
+import errno
+import os
 from typing import Any
 import json
 import tarfile
@@ -196,6 +198,129 @@ class SnapshotValidationTests(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(api.call_count, 2)
             self.assertFalse((job / 'restore-progress.json').exists())
+
+
+    def test_move_completed_before_journal_failure_requires_filesystem_reconciliation(self):
+        self.check_host_transfer_boundary('after-move')
+
+    def test_final_journal_failure_preserves_completed_paths_without_false_success(self):
+        self.check_host_transfer_boundary('final-journal')
+
+    def test_cross_device_copy_failure_preserves_source_and_partial_destination(self):
+        self.check_host_transfer_boundary('partial-copy')
+
+    def check_host_transfer_boundary(self, failure):
+        manifest = {'volumes': {}, 'networks': {}, 'host_roots': ['/opt/restore-first']}
+        actual_path = Path
+        actual_write = c.write
+        actual_move = snapshot.shutil.move
+        actual_rename = os.rename
+        actual_copytree = snapshot.shutil.copytree
+        with tempfile.TemporaryDirectory(dir=runtime_root()) as temporary:
+            job = Path(temporary).resolve()
+            source = job / 'host-stage/opt/restore-first'
+            source.mkdir(parents=True)
+            (source / 'payload.txt').write_text('preserved payload', encoding='utf-8')
+            destination = job / 'restored'
+            target = MagicMock()
+            target.configure_mock(**{'__str__.return_value': str(destination)})
+            target.is_absolute.return_value = True
+            target.parts = ('/', 'opt', 'restore-first')
+            target.is_relative_to.side_effect = lambda base: str(base).replace('\\', '/').endswith('/opt')
+            target.exists.return_value = False
+            def write(path, value):
+                fail_after_move = failure == 'after-move' and value.get('stage') == 'host-path-restored:/opt/restore-first'
+                fail_final = failure == 'final-journal' and value.get('stage') == 'complete'
+                if fail_after_move or fail_final:
+                    raise OSError('journal unavailable after move')
+                actual_write(path, value)
+            def rename(source_path, target_path):
+                if failure == 'partial-copy':
+                    raise OSError(errno.EXDEV, 'cross-device fixture')
+                return actual_rename(source_path, target_path)
+            def copytree(source_path, target_path, **kwargs):
+                if failure == 'partial-copy':
+                    actual_path(target_path).mkdir()
+                    (actual_path(target_path) / 'payload.txt').write_text('partial', encoding='utf-8')
+                    raise OSError(errno.ENOSPC, 'copy interrupted')
+                return actual_copytree(source_path, target_path, **kwargs)
+            with patch.object(snapshot, 'load_bundle', return_value=(job, manifest)), \
+                 patch.object(snapshot, 'Path', side_effect=lambda value: target if value == '/opt/restore-first' else actual_path(value)), \
+                 patch.object(snapshot, 'reject_restore_links'), \
+                 patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract'), \
+                 patch.object(c, 'api', side_effect=[{'Volumes': []}, []]), \
+                 patch.object(c, 'run', return_value=SimpleNamespace(returncode=0)), \
+                 patch.object(c, 'write', side_effect=write), \
+                 patch.object(snapshot.shutil, 'move', side_effect=actual_move), \
+                 patch.object(os, 'rename', side_effect=rename), \
+                 patch.object(snapshot.shutil, 'copytree', side_effect=copytree):
+                with self.assertRaises(OSError):
+                    snapshot.restore(job / 'bundle', job)
+            progress = json.loads((job / 'restore-progress.json').read_text())
+            expected_stage = 'host-path-restored:/opt/restore-first' if failure == 'final-journal' else 'restore-host-path:/opt/restore-first'
+            self.assertEqual(progress['stage'], expected_stage)
+            self.assertEqual(progress['restored_host_paths'], manifest['host_roots'] if failure == 'final-journal' else [])
+            self.assertFalse(progress['complete'])
+            self.assertEqual(source.exists(), failure == 'partial-copy')
+            expected_payload = 'partial' if failure == 'partial-copy' else 'preserved payload'
+            self.assertEqual((destination / 'payload.txt').read_text(encoding='utf-8'), expected_payload)
+            if failure == 'partial-copy':
+                self.assertEqual((source / 'payload.txt').read_text(encoding='utf-8'), 'preserved payload')
+            with patch.object(snapshot, 'load_bundle') as load:
+                with self.assertRaisesRegex(RuntimeError, 'уже начинался'):
+                    snapshot.restore(job / 'bundle', job)
+                load.assert_not_called()
+
+    def test_partial_host_move_records_completed_paths_and_blocks_replay(self):
+        self.check_host_move_failure(False)
+
+    def test_journal_failure_before_next_host_move_prevents_that_move(self):
+        self.check_host_move_failure(True)
+
+    def check_host_move_failure(self, fail_journal):
+        names = ['/opt/restore-first', '/opt/restore-second']
+        manifest = {'volumes': {}, 'networks': {}, 'host_roots': names}
+        targets = {}
+        for name in names:
+            target = MagicMock()
+            target.configure_mock(**{'__str__.return_value': name})
+            target.is_absolute.return_value = True
+            target.parts = ('/', 'opt', name.rsplit('/', 1)[-1])
+            target.is_relative_to.side_effect = lambda base: str(base).replace('\\', '/').endswith('/opt')
+            target.exists.return_value = False
+            targets[name] = target
+        actual_path = Path
+        actual_write = c.write
+        with tempfile.TemporaryDirectory(dir=runtime_root()) as temporary:
+            job = Path(temporary).resolve()
+            for name in names:
+                (job / 'host-stage' / name.lstrip('/')).mkdir(parents=True)
+            def write(path, value):
+                if fail_journal and value.get('stage') == 'restore-host-path:' + names[1]:
+                    raise OSError('journal unavailable')
+                actual_write(path, value)
+            moves = [None] if fail_journal else [None, OSError('move unavailable')]
+            with patch.object(snapshot, 'load_bundle', return_value=(job, manifest)), \
+                 patch.object(snapshot, 'Path', side_effect=lambda value: targets.get(value, actual_path(value))), \
+                 patch.object(snapshot, 'reject_restore_links'), \
+                 patch.object(snapshot, 'validate_host_archive'), patch.object(c, 'safe_extract'), \
+                 patch.object(c, 'api', side_effect=[{'Volumes': []}, []]), \
+                 patch.object(c, 'run', return_value=SimpleNamespace(returncode=0)), \
+                 patch.object(c, 'write', side_effect=write), \
+                 patch.object(snapshot.shutil, 'move', side_effect=moves) as move:
+                with self.assertRaises(OSError):
+                    snapshot.restore(job / 'bundle', job)
+            progress = json.loads((job / 'restore-progress.json').read_text())
+            self.assertEqual(progress['restored_host_paths'], [names[0]])
+            expected_stage = 'host-path-restored:' + names[0] if fail_journal else 'restore-host-path:' + names[1]
+            self.assertEqual(progress['stage'], expected_stage)
+            self.assertFalse(progress['complete'])
+            self.assertEqual(move.call_count, 1 if fail_journal else 2)
+            with patch.object(snapshot, 'load_bundle') as load, patch.object(c, 'api') as api:
+                with self.assertRaisesRegex(RuntimeError, 'уже начинался'):
+                    snapshot.restore(job / 'bundle', job)
+                load.assert_not_called()
+                api.assert_not_called()
 
     def test_partial_restore_records_resources_and_rejects_blind_retry(self):
         manifest = {'volumes': {}, 'host_roots': [], 'networks': {

@@ -148,8 +148,13 @@ def write(path, value):
 
 
 def run(arguments, content=None, timeout=600, check=True):
-    process = subprocess.run(arguments, input=content, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, timeout=timeout)
+    try:
+        process = subprocess.run(arguments, input=content, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise subprocess.TimeoutExpired('private-command', error.timeout) from None
+    except OSError:
+        raise RuntimeError('Не удалось запустить команду; аргументы и текст системной ошибки скрыты') from None
     if check and process.returncode:
         if JOB:
             write(job_directory() / 'last-command-error.log', process.stdout + process.stderr)

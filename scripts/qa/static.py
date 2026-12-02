@@ -23,13 +23,13 @@ SCOPES = [
             "scripts/migration/remote.py",
             "scripts/migration/build_portable.py",
         ],
-        ["scripts/migration"],
+        ["scripts/migration", "scripts/qa", "scripts/release", "scripts"],
         "linux",
     ),
     (
         "tests",
         ["scripts/migration/tests"],
-        ["scripts/migration/tests", "scripts/migration"],
+        ["scripts/migration/tests", "scripts/migration", "scripts/qa", "scripts/release", "scripts"],
         "win32",
     ),
     (

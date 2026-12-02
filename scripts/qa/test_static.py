@@ -12,6 +12,12 @@ import static
 
 
 class StaticCheckTests(unittest.TestCase):
+    def test_runtime_and_test_scopes_resolve_bundled_qa_and_storage(self):
+        rows = static.specifications('lint')
+        for name in ['mypy_runtime', 'mypy_tests']:
+            scope = next(row for row in rows if row['id'] == name)
+            self.assertTrue({'scripts/migration', 'scripts/qa', 'scripts/release', 'scripts'} <= set(scope['paths']))
+
     def process(self, value, code=0):
         return SimpleNamespace(
             stdout=json.dumps(value).encode(), stderr=b"", returncode=code

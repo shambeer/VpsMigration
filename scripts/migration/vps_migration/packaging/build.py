@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import zipfile
 
 from vps_migration.packaging.portable import FILES
@@ -14,13 +15,20 @@ REPOSITORY = HERE.parents[3]
 def build(output, repository='shambeer/VpsMigration'):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
         raise ValueError('Нужен адрес репозитория в формате owner/name')
+    sys.path.insert(0, str(REPOSITORY / 'scripts/qa'))
+    from audit import audit, public_sources
+    sources = public_sources()
+    if set(FILES) != set(sources) or len(FILES) != len(set(FILES)):
+        raise RuntimeError('Состав переносимого пакета не совпадает с публичным allowlist')
+    if not audit(sources, root=REPOSITORY)['success']:
+        raise RuntimeError('Публичный аудит не разрешил сборку пакета')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    contents = {name: (REPOSITORY / name).read_bytes() for name in FILES}
+    contents = {name: sources[name].encode('utf-8') for name in FILES}
     manifest = {'format': 1, 'files': {name: hashlib.sha256(content).hexdigest() for name, content in contents.items()}}
-    templates = {name: (HERE / 'templates' / name).read_bytes() for name in ['run.sh.in', 'run.ps1.in']}
+    templates = {name: contents['scripts/migration/vps_migration/packaging/templates/' + name] for name in ['run.sh.in', 'run.ps1.in']}
     manifest['launcher_templates'] = {name: hashlib.sha256(content).hexdigest() for name, content in templates.items()}
-    entries = {'__main__.py': (HERE / 'portable.py').read_bytes(),
+    entries = {'__main__.py': contents['scripts/migration/vps_migration/packaging/portable.py'],
                'manifest.json': (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode()}
     entries.update({'payload/' + name: content for name, content in contents.items()})
     archive = output / 'vps-migration.pyz'

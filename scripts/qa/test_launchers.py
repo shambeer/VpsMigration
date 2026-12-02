@@ -234,17 +234,14 @@ class LauncherReleaseIdentityTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "scripts/migration"))
         from vps_migration.packaging import build
 
+        import audit
+        sources = audit.public_sources()
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
-            source = base / "source"
-            (source / "templates").mkdir(parents=True)
-            shutil.copy2(build.HERE / "portable.py", source / "portable.py")
-            for name in ["run.sh.in", "run.ps1.in"]:
-                shutil.copy2(TEMPLATES / name, source / "templates" / name)
-            with patch.object(build, "HERE", source):
+            with patch.object(audit, 'public_sources', return_value=sources):
                 first = build.build(base / "first")
-                template = source / "templates/run.sh.in"
-                template.write_bytes(template.read_bytes() + b"\n")
+                template = 'scripts/migration/vps_migration/packaging/templates/run.sh.in'
+                sources[template] += '\n'
                 second = build.build(base / "second")
             self.assertNotEqual(first["sha256"], second["sha256"])
             self.assertNotEqual(first["tag"], second["tag"])

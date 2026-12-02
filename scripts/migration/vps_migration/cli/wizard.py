@@ -323,8 +323,51 @@ def main():
     parser.add_argument('--resume', type=Path, help='продолжить операцию из session.json')
     parser.add_argument('--options', type=Path, help='JSON с дополнительными параметрами Self-Steal')
     parser.add_argument('--low-memory', action='store_true', help='экспериментально: около 1 GiB RAM и уже настроенные 2 GiB swap; без гарантии нагрузки')
+    parser.add_argument('--configure-build', action='store_true', help='интерактивный локальный редактор сборки; без установки')
+    parser.add_argument('--preview-request', type=Path, help='локальный просмотр старого request.json; только обезличенный план')
+    parser.add_argument('--preview-build', choices=['main', 'full', 'custom'], help='локальный предварительный план; без установки')
+    parser.add_argument('--preview-topology', choices=['single', 'relay'], help='топология только для предварительного плана')
+    parser.add_argument('--preview-components', help='ID компонентов через запятую, только custom')
     args = parser.parse_args()
+    if args.configure_build:
+        if args.preview_request is not None or args.preview_build or args.preview_topology or args.preview_components is not None or args.check or args.resume or args.options or args.low_memory:
+            raise ValueError('Редактор сборки нельзя совмещать с другими режимами')
+        from vps_migration.cli.build_editor import run_editor
+        plan = run_editor()
+        if plan is None:
+            print('Редактор отменён; настройки и сервер не изменены')
+        else:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        return
+    if args.preview_request is not None:
+        if args.preview_build or args.preview_topology or args.preview_components is not None or args.check or args.resume or args.options or args.low_memory:
+            raise ValueError('Просмотр legacy request нельзя совмещать с другими режимами')
+        from vps_migration.cli.home import read_legacy_plan
+        print(json.dumps(read_legacy_plan(args.preview_request), ensure_ascii=False, indent=2))
+        return
+    if args.preview_build:
+        if args.check or args.resume or args.options or args.low_memory:
+            raise ValueError('Предварительный план нельзя совмещать с параметрами установки или resume')
+        from vps_migration.core.plans import preview_build
+        selected = args.preview_components.split(',') if args.preview_components is not None else None
+        plan = preview_build(args.preview_build, selected, args.preview_topology or 'single')
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        return
+    if args.preview_topology is not None or args.preview_components is not None:
+        raise ValueError('Параметры preview требуют --preview-build')
+    chosen_operation = None
+    if len(sys.argv) == 1:
+        from vps_migration.cli.home import run_home
+        navigation = run_home(check_local_files)
+        if navigation is None:
+            return
+        chosen_operation = navigation['operation']
+        args.resume = navigation['resume']
+        args.options = navigation['options']
+        args.low_memory = navigation['low_memory']
     state = session.Session(args.resume)
+    if chosen_operation is not None:
+        state.state['operation'] = chosen_operation
     if args.resume:
         if ui.prompt('Продолжить ранее согласованную операцию? Введите RESUME', None) != 'RESUME':
             raise RuntimeError('Продолжение отменено')
@@ -347,14 +390,18 @@ def main():
             raise
 
 
+def check_local_files():
+    import ast
+    for path in HERE.rglob('*.py'):
+        ast.parse(path.read_text(encoding='utf-8'))
+    print('Синтаксис локальных Python-файлов корректен. Развёртывание не выполнялось.')
+
+
 def execute_wizard(args):
     if sys.version_info < (3, 11) or not hasattr(tarfile, 'data_filter'):
         raise RuntimeError('Нужен Python 3.11+ с актуальными исправлениями tarfile')
     if args.check:
-        import ast
-        for path in HERE.rglob('*.py'):
-            ast.parse(path.read_text(encoding='utf-8'))
-        print('Синтаксис локальных Python-файлов корректен. Развёртывание не выполнялось.')
+        check_local_files()
         return
     for tool in ['ssh', 'scp']:
         if shutil.which(tool) is None:
@@ -362,12 +409,16 @@ def execute_wizard(args):
     ui.section('VPS Migration • установка и перенос VPN')
     print('  Выбирайте пункты цифрой и нажимайте Enter. Отмена: Ctrl+C.', flush=True)
     print('При отметке [ОЖИДАНИЕ ВВОДА] программа ждёт ваш ответ после >. Отмена: Ctrl+C.', flush=True)
-    ui.menu('Операция', [('1', 'Новая установка с личными и общими доступами'),
-                        ('2', 'Перенос существующих доступов из полной резервной копии'),
-                        ('3', 'Только создать полную копию старого сервера'),
-                        ('4', 'Обслуживание текущего VPS: пакеты ОС и очистка'),
-                        ('5', 'Всё включено — полный набор с выбором одного или двух серверов')])
-    mode = ui.select('Выберите операцию', ['1', '2', '3', '4', '5'], '2', read=ask)
+    mode = session.ACTIVE.state.get('operation') if session.ACTIVE else None
+    if mode is None:
+        ui.menu('Операция', [('1', 'Новая установка с личными и общими доступами'),
+                            ('2', 'Перенос существующих доступов из полной резервной копии'),
+                            ('3', 'Только создать полную копию старого сервера'),
+                            ('4', 'Обслуживание текущего VPS: пакеты ОС и очистка'),
+                            ('5', 'Всё включено — полный набор с выбором одного или двух серверов')])
+        mode = ui.select('Выберите операцию', ['1', '2', '3', '4', '5'], '2', read=ask)
+    elif mode not in ('1', '2', '3', '4', '5'):
+        raise ValueError('Неизвестная сохранённая операция')
     all_inclusive = mode == '5'
     if all_inclusive:
         ui.section('Всё включено')

@@ -25,6 +25,28 @@ class DocumentationTests(unittest.TestCase):
         result = audit.audit(audit.public_sources())
         self.assertEqual(result['findings'], [])
 
+    def test_every_test_module_has_a_documented_purpose(self):
+        sources = audit.public_sources()
+        matrix = sources['docs/check-matrix.md']
+        for name in sources:
+            path = Path(name)
+            if path.name.startswith('test_') and path.suffix == '.py':
+                relative = '../' + name
+                with self.subTest(module=name):
+                    self.assertTrue('](' + relative + ')' in matrix, 'Модуль отсутствует в матрице: ' + name)
+
+    def test_docs_group_exercises_documentation_regressions(self):
+        steps = [step for step in runner.built_in_steps() if step['group'] == 'docs']
+        self.assertTrue(any('test_contracts.py' in step['command'] for step in steps))
+        self.assertTrue(all(step['kind'] == 'local' for step in steps))
+
+    def test_all_discovered_test_modules_are_published(self):
+        sources = audit.public_sources()
+        for directory in ['scripts/qa', 'scripts/migration/tests']:
+            for path in (audit.ROOT / directory).glob('test_*.py'):
+                with self.subTest(module=path.name):
+                    self.assertIn(path.relative_to(audit.ROOT).as_posix(), sources)
+
     def test_missing_target_is_reported(self):
         result = audit.markdown_findings({'README.md': '[Manual](docs/missing.md)'})
         self.assertEqual(result[0]['rule'], 'missing_link_target')

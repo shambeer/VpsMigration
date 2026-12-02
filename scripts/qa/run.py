@@ -34,6 +34,9 @@ def built_in_steps():
     for group in ['docs', 'quick']:
         steps.append({'id': 'public_' + group, 'group': group, 'kind': 'local',
                       'command': ['{python}', '-X', 'utf8', 'scripts/qa/audit.py'], 'timeout': 60})
+    steps.append({'id': 'docs_contracts', 'group': 'docs', 'kind': 'local',
+                  'command': ['{python}', '-X', 'utf8', '-m', 'unittest', 'discover',
+                              '-s', 'scripts/qa', '-p', 'test_contracts.py'], 'timeout': 60})
     steps.append({'id': 'qa_quick', 'group': 'quick', 'kind': 'local',
                   'command': ['{python}', '-X', 'utf8', '-m', 'unittest', 'discover',
                               '-s', 'scripts/qa', '-p', 'test_*.py'], 'timeout': 60})

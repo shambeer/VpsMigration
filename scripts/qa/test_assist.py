@@ -54,6 +54,7 @@ class ReportTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as temporary,
             patch.object(reports, "ROOT", Path(temporary).resolve()),
+            patch.dict(os.environ, {"VPS_MIGRATION_PRIVATE_ROOT": ""}),
         ):
             (Path(temporary).resolve() / ".private-root").write_text("relative")
             with self.assertRaises(ValueError):

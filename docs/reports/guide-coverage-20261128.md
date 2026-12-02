@@ -1,5 +1,8 @@
 # Набор Self-Steal и границы реализации
 
+[Начало](../../README.md) · [Все документы](../README.md)
+
+
 [Руководство](../../scripts/migration/README.md) · [Карта требований](../functional-requirements.md)
 
 ## Варианты подключения

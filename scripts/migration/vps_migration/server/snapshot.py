@@ -432,7 +432,7 @@ def restore(path, job):
             continue
         if target.exists() and (not target.is_dir() or any(target.iterdir())):
             raise RuntimeError('Восстановление не перезаписывает существующий путь: ' + name)
-    progress: dict[str, Any] = {'stage': 'prepared', 'created': [], 'complete': False}
+    progress: dict[str, Any] = {'stage': 'prepared', 'created': [], 'restored_host_paths': [], 'complete': False}
     def stage(name):
         progress['stage'] = name
         c.write(job / 'restore-progress.json', progress)
@@ -453,16 +453,20 @@ def restore(path, job):
         c.safe_extract(directory / 'volumes' / (name + '.tar.gz'), volume['Mountpoint'])
     stage('restore-host-paths')
     if letsencrypt_backup:
+        stage('preserve-os-letsencrypt')
         reject_restore_links(Path('/etc/letsencrypt'))
         shutil.move('/etc/letsencrypt', str(job / 'os-letsencrypt-before'))
     for name in manifest['host_roots']:
         source = host_stage / name.lstrip('/')
         target = Path(name)
+        stage('restore-host-path:' + name)
         reject_restore_links(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             target.rmdir()
         shutil.move(str(source), str(target))
+        progress['restored_host_paths'].append(name)
+        stage('host-path-restored:' + name)
     progress['complete'] = True
     stage('complete')
     return manifest

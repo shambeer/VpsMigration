@@ -3,6 +3,9 @@ from support import runtime_root
 import json
 import os
 import base64
+import contextlib
+import io
+import subprocess
 import tarfile
 from pathlib import Path
 import sys
@@ -14,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vps_migration.core import common as c
 from vps_migration.server import relay, worker
-from vps_migration.server.selfsteal_features import substore
+from vps_migration.server.selfsteal_features import substore, subscriptions
 from vps_migration.server.maintenance import apt as system_apt
 
 
@@ -27,6 +30,69 @@ class SecurityTests(unittest.TestCase):
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_subscription_tokens_are_passed_over_stdin_not_process_arguments(self):
+        tokens = {'personal': 'a' * 64, 'shared': 'b' * 64}
+        c.write(self.directory / 'config/selfsteal-features/state.json', {'subscription_tokens': tokens})
+        for role in tokens:
+            c.write(self.directory / 'exports' / role / 'subscriptions/base64.txt', b'fixture-subscription')
+        with patch.object(c, 'ROOT', self.directory), \
+             patch.object(c, 'run', return_value=SimpleNamespace(stdout=b'fixture-subscription')) as run:
+            subscriptions.verify({'domain': 'example.org'})
+        self.assertEqual(run.call_count, 2)
+        for call, token in zip(run.call_args_list, tokens.values(), strict=True):
+            self.assertNotIn(token, repr(call.args[0]))
+            self.assertIn('--config', call.args[0])
+            self.assertIn(token.encode(), call.kwargs['content'])
+
+    def test_nonzero_command_output_stays_in_private_log_not_public_error(self):
+        marker = b'synthetic-sensitive-private-output'
+        process = SimpleNamespace(returncode=1, stdout=marker, stderr=b'')
+        with patch.object(c, 'JOB', self.directory), patch.object(c.subprocess, 'run', return_value=process):
+            with self.assertRaises(RuntimeError) as caught:
+                c.run(['tool'])
+        self.assertNotIn(marker.decode(), str(caught.exception))
+        self.assertEqual((self.directory / 'last-command-error.log').read_bytes(), marker)
+
+    def test_command_timeout_does_not_expose_arguments_or_captured_output(self):
+        marker = 'synthetic-sensitive-command-fixture'
+        error = subprocess.TimeoutExpired(['tool', marker], 7, output=marker.encode(), stderr=marker.encode())
+        with patch.object(c.subprocess, 'run', side_effect=error) as run:
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                c.run(['tool', marker], content=marker.encode(), timeout=7)
+        public_error = caught.exception
+        self.assertNotIn(marker, str(public_error))
+        self.assertNotIn(marker, repr(public_error.cmd))
+        self.assertIsNone(public_error.output)
+        self.assertIsNone(public_error.stderr)
+        self.assertTrue(public_error.__suppress_context__)
+        self.assertEqual(public_error.timeout, 7)
+        run.assert_called_once()
+
+    def test_command_launch_failure_does_not_echo_os_error(self):
+        marker = 'synthetic-sensitive-launch-fixture'
+        with patch.object(c.subprocess, 'run', side_effect=OSError(marker)) as run:
+            with self.assertRaises(RuntimeError) as caught:
+                c.run(['tool', marker])
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertTrue(caught.exception.__suppress_context__)
+        run.assert_called_once()
+
+    def test_worker_timeout_output_and_error_json_do_not_expose_secret(self):
+        marker = 'synthetic-sensitive-worker-fixture'
+        error = subprocess.TimeoutExpired(['tool', marker], 7, output=marker.encode(), stderr=marker.encode())
+        output = io.StringIO()
+        with patch.object(c, 'JOB', self.directory), \
+             patch.object(sys, 'argv', ['remote.py', 'deploy']), \
+             patch.object(worker, 'main', side_effect=lambda: c.run(['tool', marker])), \
+             patch.object(c.subprocess, 'run', side_effect=error), contextlib.redirect_stderr(output):
+            with self.assertRaises(SystemExit) as caught:
+                worker.run()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertNotIn(marker, output.getvalue())
+        result = json.loads((self.directory / 'deploy-error.json').read_text(encoding='utf-8'))
+        self.assertFalse(result['success'])
+        self.assertNotIn(marker, json.dumps(result))
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX directory modes required')
     def test_directory_modes_survive_private_umask_during_real_extraction(self):

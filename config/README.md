@@ -1,5 +1,8 @@
 # Конфигурации
 
+[Начало](../README.md) · [Все документы](../docs/README.md)
+
+
 Параметры подключения вводятся в мастере. Расширенные настройки Self-Steal можно передать через `--options`.
 
 - [Пример JSON](../scripts/migration/selfsteal.example.json).

@@ -1,5 +1,8 @@
 # Порты
 
+[Начало](../README.md) · [Все документы](README.md)
+
+
 [Руководство](../scripts/migration/README.md) · [Возможности](functional-requirements.md)
 
 ## Публичные и локальные входы
