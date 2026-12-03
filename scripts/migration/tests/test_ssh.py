@@ -285,3 +285,151 @@ class SshPortInterfaceTests(unittest.TestCase):
         from vps_migration.packaging.portable import SERVER_FILES, LOCAL_FILES
         self.assertIn('vps_migration/server/ssh_port.py', SERVER_FILES)
         self.assertIn('vps_migration/cli/ssh_port.py', LOCAL_FILES)
+
+
+class SshRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from vps_migration.cli import ssh_recovery
+        self.recovery = ssh_recovery
+
+    def test_ranges_are_bounded_and_do_not_accept_commands(self):
+        self.assertEqual(self.recovery.parse_range('22222'), [22222])
+        self.assertEqual(self.recovery.parse_range('22-24'), [22, 23, 24])
+        for value in ['0', '65536', '30-22', '1-2-3', '22;reboot', '1-999999999', '22,23']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.recovery.parse_range(value)
+
+    def test_saved_confirmed_and_pending_results_are_only_historical_hints(self):
+        record = {'host': '8.8.8.8', 'old_port': 22, 'new_port': 22222, 'confirmed': True}
+        self.assertEqual(self.recovery.saved_ports(record)['ports'], [22222])
+        record['confirmed'] = False
+        self.assertEqual(self.recovery.saved_ports(record)['ports'], [22, 22222])
+        record['new_port'] = True
+        with self.assertRaises(ValueError):
+            self.recovery.saved_ports(record)
+
+    def test_fragmented_banner_is_found_without_sending_credentials(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.recv.side_effect = [b'notice\r\nSSH-', b'2.0-OpenSSH_test\r\n']
+        with patch.object(self.recovery.socket, 'create_connection', return_value=connection):
+            row = self.recovery.probe('8.8.8.8', 22222, 1)
+        self.assertEqual(row, {'port': 22222, 'status': 'ssh-candidate'})
+        connection.send.assert_not_called()
+        connection.sendall.assert_not_called()
+        self.assertNotIn('OpenSSH_test', repr(row))
+
+    def test_http_and_silent_open_ports_are_not_claimed_as_ssh(self):
+        from unittest.mock import MagicMock
+        for reply in [b'HTTP/1.1 200 OK\r\n', b'']:
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            connection.recv.return_value = reply
+            with self.subTest(reply=reply), patch.object(self.recovery.socket, 'create_connection', return_value=connection):
+                self.assertEqual(self.recovery.probe('8.8.8.8', 443, 1)['status'], 'open-no-ssh-banner')
+        with patch.object(self.recovery.socket, 'create_connection', side_effect=TimeoutError):
+            self.assertEqual(self.recovery.probe('8.8.8.8', 22, 1)['status'], 'unreachable')
+
+    def test_probe_limits_total_banner_read(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.recv.return_value = b'x' * 512
+        with patch.object(self.recovery.socket, 'create_connection', return_value=connection):
+            self.assertEqual(self.recovery.probe('8.8.8.8', 22222, 1)['status'], 'open-no-ssh-banner')
+        self.assertLessEqual(connection.recv.call_count, 8)
+
+    def test_scan_classifies_results_and_never_authenticates(self):
+        def probe(address, port, timeout):
+            return {'port': port, 'status': {22: 'ssh-candidate', 443: 'open-no-ssh-banner', 22222: 'unreachable'}[port]}
+        with patch.object(self.recovery, 'probe', side_effect=probe) as probe_mock:
+            row = self.recovery.scan_ports('8.8.8.8', [22, 443, 22222], workers=2)
+        self.assertEqual(probe_mock.call_count, 3)
+        self.assertEqual(row['ssh_candidates'], [22])
+        self.assertEqual(row['open_without_ssh_banner'], [443])
+        self.assertEqual(row['checked'], 3)
+        self.assertTrue(row['complete'])
+        self.assertFalse(row['authenticated'])
+
+    def test_invalid_scan_scope_limits_and_private_ip_fail_before_network(self):
+        cases = [('8.8.8.8', [], 8, 1), ('8.8.8.8', [True], 8, 1), ('8.8.8.8', [22, 22], 8, 1),
+                 ('8.8.8.8', [22], 1000, 1), ('8.8.8.8', [22], True, 1), ('8.8.8.8', [22], 8, 0),
+                 ('8.8.8.8', [22], 8, float('nan')), ('127.0.0.1', [22], 8, 1)]
+        with patch.object(self.recovery, 'probe') as probe_mock:
+            for address, ports, workers, timeout in cases:
+                with self.subTest(ports=ports, workers=workers, timeout=timeout), self.assertRaises(ValueError):
+                    self.recovery.scan_ports(address, ports, workers=workers, timeout=timeout)
+        probe_mock.assert_not_called()
+
+    def test_interruption_returns_incomplete_result_instead_of_success(self):
+        with patch.object(self.recovery, 'probe', side_effect=KeyboardInterrupt):
+            row = self.recovery.scan_ports('8.8.8.8', [22], workers=1)
+        self.assertFalse(row['complete'])
+        self.assertEqual(row['checked'], 0)
+
+    def test_ui_cancel_and_help_do_not_start_network_or_create_output(self):
+        for choice in ['0', '5']:
+            with self.subTest(choice=choice), patch.object(self.recovery, 'scan_ports') as scan, \
+                 patch.object(wizard, 'choose_output_directory') as output, contextlib.redirect_stdout(io.StringIO()):
+                self.recovery.run_recovery(read=lambda question, default=None, selected=choice: selected)
+            scan.assert_not_called()
+            output.assert_not_called()
+        iterator = iter(['2', '8.8.8.8', 'cancel'])
+        with patch.object(self.recovery, 'scan_ports') as scan, contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(self.recovery.run_recovery(read=lambda question, default=None: next(iterator)))
+        scan.assert_not_called()
+
+    def test_full_scan_has_exact_scope_and_requires_confirmation(self):
+        from vps_migration.core import common as c
+        iterator = iter(['4', '8.8.8.8', 'SCAN 8.8.8.8'])
+        def scan(address, ports, **kwargs):
+            self.assertEqual(address, '8.8.8.8')
+            self.assertEqual(len(ports), 65535)
+            self.assertEqual(set(ports), set(range(1, 65536)))
+            self.assertEqual(ports[:len(self.recovery.COMMON_PORTS)], self.recovery.COMMON_PORTS)
+            return {'complete': True, 'ssh_candidates': [], 'open_without_ssh_banner': []}
+        with patch.object(self.recovery, 'scan_ports', side_effect=scan), \
+             patch.object(wizard, 'choose_output_directory', return_value=Path('fixture-output')), \
+             patch.object(c, 'write') as write, contextlib.redirect_stdout(io.StringIO()):
+            result = self.recovery.run_recovery(read=lambda question, default=None: next(iterator))
+        self.assertTrue(result['complete'])
+        self.assertEqual(write.call_args.args[0], Path('fixture-output/ssh-recovery-result.json'))
+
+    def test_home_dispatch_and_portable_module(self):
+        from vps_migration.cli import home
+        from vps_migration.packaging.portable import LOCAL_FILES
+        iterator = iter(['16', '0'])
+        with patch.object(self.recovery, 'run_recovery') as recovery, contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(home.run_home(lambda: None, read=lambda question, default=None: next(iterator)))
+        recovery.assert_called_once()
+        self.assertIn('vps_migration/cli/ssh_recovery.py', LOCAL_FILES)
+
+
+    def test_real_loopback_probe_reads_banner_without_sending_authentication(self):
+        import socket
+        import threading
+        errors: list[str] = []
+        received: list[bytes] = []
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(3)
+            port = listener.getsockname()[1]
+            def serve():
+                try:
+                    connection, _ = listener.accept()
+                    with connection:
+                        connection.settimeout(3)
+                        connection.sendall(b'SSH-2.0-local_fixture\r\n')
+                        received.append(connection.recv(32))
+                except OSError as error:
+                    errors.append(type(error).__name__)
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            row = self.recovery.probe('127.0.0.1', port, 3)
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors)
+        self.assertEqual(row, {'port': port, 'status': 'ssh-candidate'})
+        self.assertEqual(received, [b''])
