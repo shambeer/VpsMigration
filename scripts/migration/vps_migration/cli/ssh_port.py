@@ -8,13 +8,16 @@ from vps_migration.server.ssh_port import validate_port
 
 
 def known_hosts_text(address, port, public_keys):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('Некорректный SSH-порт')
     lines = []
+    endpoint = c.validate_ip(address) if port == 22 else '[' + c.validate_ip(address) + ']:' + str(port)
     for line in public_keys.splitlines():
         fields = line.split()
         if len(fields) >= 2 and fields[0] in ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521'):
             if not re.fullmatch('[A-Za-z0-9+/=]+', fields[1]):
                 raise ValueError('Некорректный публичный ключ SSH сервера')
-            lines.append('[' + c.validate_ip(address) + ']:' + str(validate_port(port)) + ' ' + fields[0] + ' ' + fields[1])
+            lines.append(endpoint + ' ' + fields[0] + ' ' + fields[1])
     if not lines:
         raise ValueError('Не получен публичный SSH-ключ через исходное доверенное соединение')
     return '\n'.join(lines) + '\n'

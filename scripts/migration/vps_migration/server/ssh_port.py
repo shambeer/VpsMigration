@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -158,23 +159,7 @@ def rollback(job):
     state = read_state(job)
     if state['committed'] or state['rolled_back']:
         return
-    paths = {'main': MAIN, 'include': INCLUDE, 'socket': SOCKET, 'jail': JAIL}
-    for name, path in paths.items():
-        before = state['files'][name]
-        if before is None:
-            path.unlink(missing_ok=True)
-        else:
-            c.write(path, base64.b64decode(before['content']))
-            path.chmod(before['mode'])
-    c.run(['/usr/sbin/sshd', '-t'])
-    c.run(['systemctl', 'daemon-reload'])
-    if state['socket_active']:
-        c.run(['systemctl', 'stop', 'ssh.service'])
-        c.run(['systemctl', 'restart', 'ssh.socket'])
-        c.run(['systemctl', 'start', 'ssh.service'])
-    else:
-        c.run(['systemctl', 'reload', 'ssh.service'])
-    c.run(['fail2ban-client', 'reload'])
+    restore_files(state['files'], state['socket_active'])
     if state['ufw_added']:
         c.run(['ufw', '--force', 'delete', 'allow', str(state['new']) + '/tcp'])
     state['rolled_back'] = True
@@ -206,7 +191,165 @@ def commit(job):
     listening = listening_ports()
     if state['new'] not in listening or state['old'] in listening:
         raise RuntimeError('Состояние слушателей не соответствует новому SSH-порту')
+    state['backup_sha256'] = backup_hash(state['files'])
     state['committed'] = True
     save(job, state)
     PENDING.unlink(missing_ok=True)
     c.run(['systemctl', 'stop', state['unit'] + '.timer'])
+
+
+def restore_files(files, socket_active):
+    paths = {'main': MAIN, 'include': INCLUDE, 'socket': SOCKET, 'jail': JAIL}
+    for name, path in paths.items():
+        before = files[name]
+        if before is None:
+            path.unlink(missing_ok=True)
+        else:
+            c.write(path, base64.b64decode(before['content']))
+            path.chmod(before['mode'])
+    c.run(['/usr/sbin/sshd', '-t'])
+    c.run(['systemctl', 'daemon-reload'])
+    if socket_active:
+        c.run(['systemctl', 'stop', 'ssh.service'])
+        c.run(['systemctl', 'restart', 'ssh.socket'])
+        c.run(['systemctl', 'start', 'ssh.service'])
+    else:
+        c.run(['systemctl', 'reload', 'ssh.service'])
+    c.run(['fail2ban-client', 'reload'])
+
+
+JOB_ROOT = Path('/root/vps-transfer')
+
+
+def expected_contents(state):
+    content: dict[str, bytes | None] = {'main': clean_main(base64.b64decode(state['files']['main']['content']).decode()).encode(),
+               'include': ('Port ' + str(state['new']) + '\n').encode(),
+               'jail': ('[sshd]\nport = ' + str(state['new']) + '\n').encode()}
+    if state['socket_active']:
+        content['socket'] = ('[Socket]\nListenStream=\nListenStream=' + str(state['new']) + '\n').encode()
+    else:
+        before = state['files']['socket']
+        content['socket'] = base64.b64decode(before['content']) if before else None
+    return content
+
+
+def backup_hash(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def validated_source(request, job):
+    value = request.get('ssh_source_job')
+    if not isinstance(value, str):
+        raise ValueError('Нужна предыдущая операция SSH')
+    source = Path(value).resolve()
+    if source.parent != JOB_ROOT.resolve() or source == job.resolve() or not re.fullmatch('[a-z0-9-]+', source.name):
+        raise ValueError('Недопустимый каталог предыдущей операции')
+    path = source / 'ssh-port-state.json'
+    if path.is_symlink() or path.stat().st_size > 8 * 1024 ** 2:
+        raise ValueError('Недопустимый файл предыдущей операции')
+    state = json.loads(path.read_text())
+    if state.get('committed') is not True or state.get('rolled_back') is not False or (state.get('restored_by') and state['restored_by'] != str(job)):
+        raise ValueError('Предыдущая смена не подтверждена или уже отменена')
+    if (type(state.get('old')) is not int or not 1 <= state['old'] <= 65535
+            or type(state.get('new')) is not int or not 1024 <= state['new'] <= 65535
+            or state['old'] == state['new'] or type(state.get('socket_active')) is not bool
+            or type(state.get('ufw_added')) is not bool):
+        raise ValueError('Некорректная запись предыдущей операции')
+    files = state.get('files')
+    if not isinstance(files, dict) or set(files) != {'main', 'include', 'socket', 'jail'} or files['main'] is None:
+        raise ValueError('Неполная резервная копия SSH')
+    if state.get('backup_sha256') != backup_hash(files):
+        raise ValueError('Контрольная сумма исходной копии отсутствует или не совпадает; автоматический откат запрещён')
+    for row in files.values():
+        if row is None:
+            continue
+        if (not isinstance(row, dict) or set(row) != {'content', 'mode'} or type(row['mode']) is not int
+                or not 0 <= row['mode'] <= 0o777 or not isinstance(row['content'], str)
+                or len(row['content']) > 2 * 1024 ** 2):
+            raise ValueError('Некорректная резервная копия SSH')
+        base64.b64decode(row['content'], validate=True)
+    return source, state
+
+
+def restore_prepare(request, job):
+    source, before = validated_source(request, job)
+    if connection_port() != before['new']:
+        raise RuntimeError('Откат нужно запускать через текущий порт отменяемой операции')
+    if PENDING.exists() or (job / 'ssh-port-state.json').exists():
+        raise RuntimeError('Сначала завершите текущую SSH-операцию')
+    if before['old'] in listening_ports():
+        raise RuntimeError('Исходный порт уже занят другим слушателем')
+    if shutil.which('docker'):
+        published = c.run(['docker', 'ps', '--format', '{{.Ports}}']).stdout.decode()
+        if any(int(start) <= before['old'] <= int(end or start)
+               for start, end in re.findall(r':([0-9]+)(?:-([0-9]+))?->[^\s,]+/tcp', published)):
+            raise RuntimeError('Исходный порт уже опубликован контейнером')
+    c.run(['fail2ban-client', '-t'])
+    paths = {'main': MAIN, 'include': INCLUDE, 'socket': SOCKET, 'jail': JAIL}
+    current = {name: snapshot(path) for name, path in paths.items()}
+    for name, expected in expected_contents(before).items():
+        actual = base64.b64decode(current[name]['content']) if current[name] else None
+        if actual != expected:
+            raise RuntimeError('SSH-файлы изменены после смены порта; автоматический откат остановлен')
+    active = c.run(['systemctl', 'is-active', '--quiet', 'ssh.socket'], check=False).returncode == 0
+    if active != before['socket_active']:
+        raise RuntimeError('Режим socket activation изменён после операции')
+    kill_mode = c.run(['systemctl', 'show', 'ssh.service', '-p', 'KillMode', '--value']).stdout.decode().strip()
+    if kill_mode != 'process':
+        raise RuntimeError('SSH-служба может завершить сеансы; нужна консольная настройка')
+    ufw = c.run(['env', 'LC_ALL=C', 'ufw', 'status']).stdout.decode()
+    if not ufw.startswith('Status: active') or effective_ports() != {before['new']}:
+        raise RuntimeError('Состояние SSH/firewall изменилось; нужна ручная проверка')
+    state = {'old': before['new'], 'new': before['old'], 'files': current, 'committed': False,
+             'rolled_back': False, 'socket_active': active, 'unit': 'vps-ssh-port-' + uuid.uuid4().hex,
+             'ufw_added': False, 'restore_source': str(source), 'switched': False}
+    save(job, state)
+    c.write(PENDING, {'job': str(job)})
+    try:
+        c.run(['systemd-run', '--unit=' + state['unit'], '--on-active=300s', '--timer-property=AccuracySec=1s',
+               '/usr/bin/python3', str(job / 'remote.py'), 'ssh-port-rollback', '--job', str(job)])
+        rules = c.run(['env', 'LC_ALL=C', 'ufw', 'show', 'added']).stdout.decode().splitlines()
+        state['ufw_added'] = not any(re.fullmatch(r'ufw allow (?:in )?' + str(state['new']) + r'/tcp(?: comment .*)?', line) for line in rules)
+        save(job, state)
+        c.run(['ufw', 'allow', str(state['new']) + '/tcp'])
+        restore_files(before['files'], active)
+        if effective_ports() != {state['new']}:
+            raise RuntimeError('Исходный порт не восстановлен')
+        for attempt in range(40):
+            listening = listening_ports()
+            if state['new'] in listening and state['old'] not in listening:
+                break
+            if attempt == 39:
+                raise RuntimeError('Исходный SSH-слушатель не восстановлен')
+            time.sleep(0.25)
+        state['switched'] = True
+        save(job, state)
+    except Exception:
+        rollback(job)
+        raise
+
+
+def restore_commit(job):
+    state = read_state(job)
+    source, original = validated_source({'ssh_source_job': state.get('restore_source')}, job)
+    if state.get('committed') and state.get('firewall_cleanup') and original.get('restored_by') == str(job):
+        if connection_port() != state['new']:
+            raise RuntimeError('Подтверждение возврата требует исходный порт')
+        return
+    commit(job)
+    cleanup = 'preserved_existing_rule'
+    if original['ufw_added']:
+        published = c.run(['docker', 'ps', '--format', '{{.Ports}}']).stdout.decode() if shutil.which('docker') else ''
+        shared = any(int(start) <= state['old'] <= int(end or start)
+                     for start, end in re.findall(r':([0-9]+)(?:-([0-9]+))?->[^\s,]+/tcp', published))
+        rules = c.run(['env', 'LC_ALL=C', 'ufw', 'show', 'added']).stdout.decode().splitlines()
+        if not shared and 'ufw allow ' + str(state['old']) + '/tcp' in rules:
+            c.run(['ufw', '--force', 'delete', 'allow', str(state['old']) + '/tcp'])
+            cleanup = 'removed_rule_added_by_source_operation'
+        else:
+            cleanup = 'preserved_shared_or_changed_rule'
+    state = read_state(job)
+    state['firewall_cleanup'] = cleanup
+    save(job, state)
+    original['restored_by'] = str(job)
+    c.write(source / 'ssh-port-state.json', original)

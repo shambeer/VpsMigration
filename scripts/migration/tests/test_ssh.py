@@ -317,7 +317,7 @@ class SshRecoveryTests(unittest.TestCase):
             row = self.recovery.probe('8.8.8.8', 22222, 1)
         self.assertEqual(row, {'port': 22222, 'status': 'ssh-candidate'})
         connection.send.assert_not_called()
-        connection.sendall.assert_not_called()
+        connection.sendall.assert_called_once_with(b'SSH-2.0-VpsMigrationProbe\r\n')
         self.assertNotIn('OpenSSH_test', repr(row))
 
     def test_http_and_silent_open_ports_are_not_claimed_as_ssh(self):
@@ -432,4 +432,125 @@ class SshRecoveryTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertFalse(errors)
         self.assertEqual(row, {'port': port, 'status': 'ssh-candidate'})
-        self.assertEqual(received, [b''])
+        self.assertEqual(received, [b'SSH-2.0-VpsMigrationProbe\r\n'])
+
+
+    def test_silent_intermediary_gets_only_one_identification_without_authentication(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.recv.side_effect = [b'SSH-2.0-delayed_fixture\r\n']
+        with patch.object(self.recovery.socket, 'create_connection', return_value=connection):
+            row = self.recovery.probe('8.8.8.8', 22222, 1)
+        self.assertEqual(row['status'], 'ssh-candidate')
+        connection.sendall.assert_called_once_with(b'SSH-2.0-VpsMigrationProbe\r\n')
+        connection.send.assert_not_called()
+
+    def test_second_timeout_does_not_repeat_identification(self):
+        from unittest.mock import MagicMock
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.recv.side_effect = TimeoutError()
+        with patch.object(self.recovery.socket, 'create_connection', return_value=connection):
+            row = self.recovery.probe('8.8.8.8', 22222, 1)
+        self.assertEqual(row['status'], 'open-no-ssh-banner')
+        connection.sendall.assert_called_once()
+        self.assertEqual(connection.recv.call_count, 1)
+
+    def test_real_loopback_proxy_waiting_for_client_identification_is_detected(self):
+        import socket
+        import threading
+        errors: list[str] = []
+        received: list[bytes] = []
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(3)
+            port = listener.getsockname()[1]
+            def serve():
+                try:
+                    connection, _ = listener.accept()
+                    with connection:
+                        connection.settimeout(3)
+                        received.append(connection.recv(128))
+                        connection.sendall(b'SSH-2.0-proxy_fixture\r\n')
+                except OSError as error:
+                    errors.append(type(error).__name__)
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            row = self.recovery.probe('127.0.0.1', port, 3)
+            thread.join(4)
+        self.assertFalse(errors)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(row['status'], 'ssh-candidate')
+        self.assertEqual(received, [b'SSH-2.0-VpsMigrationProbe\r\n'])
+
+
+class SshRestoreInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        runtime_root().mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=runtime_root())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.key = self.root / 'key'
+        self.key.write_text('FAKE_TEST_KEY')
+        self.record = {'host': '8.8.8.8', 'old_port': 22, 'new_port': 22222,
+                       'job': '/root/vps-transfer/original', 'confirmed': True}
+        self.path = self.root / 'ssh-port-result.json'
+        self.path.write_text(json.dumps(self.record), encoding='utf-8')
+
+    def test_default_port_known_hosts_uses_plain_host_and_checks_bounds(self):
+        from vps_migration.cli.ssh_port import known_hosts_text
+        self.assertEqual(known_hosts_text('8.8.8.8', 22, 'ssh-ed25519 QUJD'), '8.8.8.8 ssh-ed25519 QUJD\n')
+        for port in [True, 0, 65536]:
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                known_hosts_text('8.8.8.8', port, 'ssh-ed25519 QUJD')
+
+    def test_source_record_rejects_unconfirmed_foreign_paths_and_restore_chain(self):
+        from vps_migration.cli.ssh_restore import validate_record
+        changes: list[dict[str, object]] = [{'confirmed': False}, {'operation': 'restore'}, {'job': '/etc/ssh'},
+                                                   {'job': '/root/vps-transfer/../other'}, {'old_port': True}]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_record({**self.record, **change})
+
+    def test_cancel_does_not_connect_or_prepare(self):
+        from vps_migration.cli.ssh_restore import run_restore
+        with patch.object(wizard, 'connection') as connection, patch.object(wizard, 'prepare') as prepare, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(run_restore(read=lambda question, default=None: '0'))
+        connection.assert_not_called()
+        prepare.assert_not_called()
+
+    def test_restore_saves_backup_and_verifies_original_port_before_commit(self):
+        from unittest.mock import Mock
+        from vps_migration.cli.ssh_restore import run_restore
+        host = Mock(address='8.8.8.8', port=22222, key=self.key, options=[])
+        host.ssh.side_effect = [b'{"test":"source backup"}', b'ssh-ed25519 QUJD comment\n']
+        restored = Mock(options=[])
+        restored.ssh.return_value = b'0\n'
+        choices = iter([str(self.path), 'RESTORE SSH 8.8.8.8'])
+        def action(connection, job, name):
+            if name == 'ssh-restore-commit':
+                self.assertIs(connection, restored)
+                self.assertEqual(restored.ssh.call_count, 1)
+        with patch.object(wizard, 'connection', return_value=host), patch.object(wizard, 'Connection', return_value=restored), \
+             patch.object(wizard, 'choose_output_directory', return_value=self.root), \
+             patch.object(wizard, 'prepare', return_value='/root/vps-transfer/restore') as prepare, \
+             patch.object(wizard, 'action_command', side_effect=action) as execute, contextlib.redirect_stdout(io.StringIO()):
+            result = run_restore(read=lambda question, default=None: next(choices))
+        self.assertTrue(result['confirmed'])
+        self.assertEqual(prepare.call_args.args[1]['ssh_source_job'], self.record['job'])
+        self.assertEqual([call.args[2] for call in execute.call_args_list], ['ssh-restore-prepare', 'ssh-restore-commit'])
+        self.assertTrue((self.root / 'source-ssh-port-backup.sha256').is_file())
+        self.assertEqual((self.root / 'restored-port-known-hosts').read_text(), '8.8.8.8 ssh-ed25519 QUJD\n')
+
+    def test_home_dispatch_and_restore_payload(self):
+        from vps_migration.cli import home, ssh_restore
+        from vps_migration.packaging.portable import LOCAL_FILES
+        iterator = iter(['17', '0'])
+        with patch.object(ssh_restore, 'run_restore') as restore, contextlib.redirect_stdout(io.StringIO()):
+            home.run_home(lambda: None, read=lambda question, default=None: next(iterator))
+        restore.assert_called_once()
+        self.assertIn('vps_migration/cli/ssh_restore.py', LOCAL_FILES)

@@ -49,6 +49,11 @@ def probe(address, port, timeout):
     with connection:
         received = b''
         try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {'port': port, 'status': 'open-no-ssh-banner'}
+            connection.settimeout(remaining)
+            connection.sendall(b'SSH-2.0-VpsMigrationProbe\r\n')
             while len(received) < 4096:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -61,14 +66,14 @@ def probe(address, port, timeout):
                 for line in received.split(b'\n')[:-1]:
                     if len(line.rstrip(b'\r')) <= 255 and line.startswith((b'SSH-2.0-', b'SSH-1.99-')):
                         return {'port': port, 'status': 'ssh-candidate'}
-                if b'\n' in received and not received.startswith(b'SSH-') and received.startswith((b'HTTP/', b'HTTP ')):
+                if b'\n' in received and received.startswith((b'HTTP/', b'HTTP ')):
                     break
-        except (OSError, TimeoutError):
-            pass
+        except OSError:
+            return {'port': port, 'status': 'open-no-ssh-banner'}
     return {'port': port, 'status': 'open-no-ssh-banner'}
 
 
-def scan_ports(address, ports, timeout=1.0, workers=8, progress=None):
+def scan_ports(address, ports, timeout=3.0, workers=8, progress=None):
     address = c.validate_ip(address)
     if not isinstance(ports, (list, tuple, range)) or not 1 <= len(ports) <= 65535:
         raise ValueError('Нужен непустой ограниченный список портов')
@@ -141,7 +146,7 @@ def run_recovery(read=None):
     else:
         ports = COMMON_PORTS + [port for port in range(1, 65536) if port not in COMMON_PORTS]
     ui.note('Проверка только вашего IP. Пароли и ключи не запрашиваются и не перебираются; конфигурация не меняется.')
-    ui.note('Проверок: ' + str(len(ports)) + '. Не более 8 соединений одновременно. Полный поиск может занять несколько часов; Ctrl+C сохранит частичный результат.')
+    ui.note('Проверок: ' + str(len(ports)) + '. Не более 8 соединений одновременно. Таймаут 3 секунды на порт. Полный поиск может занять несколько часов; Ctrl+C сохранит частичный результат.')
     ui.note('Firewall, блокировка IP и задержка баннера могут скрыть SSH. Баннер — кандидат, а не доказательство личности сервера.')
     if read('Для разрешения сетевой проверки введите SCAN ' + address, None) != 'SCAN ' + address:
         return None

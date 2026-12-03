@@ -12,7 +12,7 @@ SERVER_FILES = ['remote.py', 'vps_migration/__init__.py',
                     'worker.py', 'ssh_port.py', 'execution.py', 'stack.py', 'snapshot.py', 'relay.py', 'selfsteal.py']],
                 *['vps_migration/server/maintenance/' + name for name in ['__init__.py', 'apt.py', 'cleanup.py', 'operations.py']],
                 *['vps_migration/server/selfsteal_features/' + name for name in ['__init__.py', 'install.py', 'profiles.py', 'subscriptions.py', 'client_json.py', 'substore.py', 'warp.py', 'certificates.py']]]
-LOCAL_FILES = ['vps_migration/cli/ssh_recovery.py', 'vps_migration/cli/ssh_port.py', 'vps_migration/core/removal.py', 'vps_migration/cli/removal.py', 'vps_migration/cli/testing.py', 'vps_migration/cli/home.py', 'vps_migration/cli/build_editor.py', 'vps_migration/core/legacy_plan.py', 'vps_migration/core/catalog.py', 'vps_migration/core/plans.py', 'migrate.py', 'vps_migration/cli/__init__.py', 'vps_migration/cli/wizard.py',
+LOCAL_FILES = ['vps_migration/cli/ssh_restore.py', 'vps_migration/cli/ssh_recovery.py', 'vps_migration/cli/ssh_port.py', 'vps_migration/core/removal.py', 'vps_migration/cli/removal.py', 'vps_migration/cli/testing.py', 'vps_migration/cli/home.py', 'vps_migration/cli/build_editor.py', 'vps_migration/core/legacy_plan.py', 'vps_migration/core/catalog.py', 'vps_migration/core/plans.py', 'migrate.py', 'vps_migration/cli/__init__.py', 'vps_migration/cli/wizard.py',
                'vps_migration/cli/console.py', 'vps_migration/cli/session.py', 'vps_migration/cli/selfsteal.py', 'vps_migration/cli/topology.py', 'vps_migration/cli/maintenance.py',
                'vps_migration/packaging/__init__.py', 'vps_migration/packaging/portable.py']
 QA_FILES = [

@@ -41,10 +41,11 @@ def run_home(check, read=None):
                 ('14', 'Удаление / локальный план без применения'),
                 ('15', 'Безопасность / смена SSH-порта'),
                 ('16', 'Восстановление / найти SSH-порт'),
+                ('17', 'Восстановление / отменить смену SSH-порта'),
                 ('0', 'Выйти без изменений')])
             ui.note('  Локальные инструменты не подключаются к VPS. Серверные операции требуют дальнейших подтверждений.', flush=True)
             ui.note('  Параметры установки: JSON ' + ('выбран' if options is not None else 'по умолчанию') + '; low-memory ' + ('включён' if low_memory else 'выключен'), flush=True)
-            choice = ui.select('Выберите раздел', [str(number) for number in range(17)], read=read)
+            choice = ui.select('Выберите раздел', [str(number) for number in range(18)], read=read)
             if choice == '0':
                 return None
             if choice in ('1', '2', '3', '4', '5'):
@@ -79,6 +80,9 @@ def run_home(check, read=None):
                         if options is not None or low_memory:
                             raise ValueError('Для resume сбросьте параметры в разделе 12; используются настройки журнала')
                         return {'operation': None, 'resume': candidate, 'options': None, 'low_memory': False}
+                elif choice == '17':
+                    from vps_migration.cli.ssh_restore import run_restore
+                    run_restore(read=read)
                 elif choice == '16':
                     from vps_migration.cli.ssh_recovery import run_recovery
                     run_recovery(read=read)

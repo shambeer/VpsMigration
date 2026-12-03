@@ -290,6 +290,12 @@ class SshPortChangeTests(unittest.TestCase):
                 return SimpleNamespace(stdout=b'', returncode=0 if self.socket_active else 3)
             else:
                 output = ''
+            if args[:2] == ['ufw', 'allow']:
+                rule = 'ufw allow ' + args[2]
+                if rule not in self.rules.splitlines():
+                    self.rules = '\n'.join([*self.rules.splitlines(), rule])
+            elif args[:4] == ['ufw', '--force', 'delete', 'allow']:
+                self.rules = '\n'.join(line for line in self.rules.splitlines() if line != 'ufw allow ' + args[4])
             if self.fail_apply and args == ['/usr/sbin/sshd', '-t'] and port_server.INCLUDE.exists():
                 raise RuntimeError('invalid config')
             return SimpleNamespace(stdout=output.encode(), returncode=0)
@@ -397,3 +403,129 @@ class SshPortChangeTests(unittest.TestCase):
         port_server.rollback(self.job)
         self.assertEqual(port_server.MAIN.read_text(), 'Port 22\nPasswordAuthentication no\n')
         self.assertTrue(port_server.read_state(self.job)['rolled_back'])
+
+
+    def committed_source(self):
+        patcher = patch.object(port_server, 'JOB_ROOT', self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.switch(self.job)
+            port_server.commit(self.job)
+        self.rules = 'ufw allow 22/tcp\nufw allow 22222/tcp'
+        restore = self.root / 'restore'
+        restore.mkdir()
+        return restore
+
+    def test_explicit_restore_after_commit_recovers_original_files_and_owned_firewall(self):
+        restore = self.committed_source()
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        state = port_server.read_state(restore)
+        self.assertFalse(state['committed'])
+        self.assertEqual((state['old'], state['new']), (22222, 22))
+        self.assertEqual(port_server.MAIN.read_text(), 'Port 22\nPasswordAuthentication no\n')
+        self.assertFalse(port_server.INCLUDE.exists())
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22'}):
+            port_server.restore_commit(restore)
+            before = len(self.commands)
+            port_server.restore_commit(restore)
+        self.assertEqual(len(self.commands), before)
+        self.assertTrue(port_server.read_state(restore)['committed'])
+        self.assertEqual(port_server.read_state(self.job)['restored_by'], str(restore))
+        self.assertNotIn('ufw allow 22222/tcp', self.rules)
+        self.assertIn('ufw allow 22/tcp', self.rules)
+
+    def test_unconfirmed_restore_rolls_back_to_current_port_and_current_files(self):
+        restore = self.committed_source()
+        before = port_server.MAIN.read_bytes()
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        port_server.rollback(restore)
+        self.assertEqual(port_server.MAIN.read_bytes(), before)
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22222\n')
+        self.assertTrue(port_server.read_state(restore)['rolled_back'])
+
+    def test_manual_changes_block_restore_before_timer_or_mutation(self):
+        restore = self.committed_source()
+        port_server.MAIN.write_text(port_server.MAIN.read_text() + 'LogLevel VERBOSE\n')
+        count = len(self.commands)
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}), self.assertRaisesRegex(RuntimeError, 'изменены'):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        self.assertFalse((restore / 'ssh-port-state.json').exists())
+        self.assertFalse(any(args[0] == 'systemd-run' for args in self.commands[count:]))
+
+    def test_invalid_source_scope_backup_and_wrong_current_port_are_rejected(self):
+        restore = self.committed_source()
+        with self.assertRaisesRegex(RuntimeError, 'текущий порт'):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        with self.assertRaises(ValueError):
+            port_server.restore_prepare({'ssh_source_job': str(self.root.parent / 'other')}, restore)
+        state = port_server.read_state(self.job)
+        state['files']['main']['mode'] = True
+        c.write(self.job / 'ssh-port-state.json', state)
+        with self.assertRaises(ValueError):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        self.assertFalse((restore / 'ssh-port-state.json').exists())
+
+    def test_restore_keeps_firewall_rule_reused_by_container(self):
+        restore = self.committed_source()
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        self.docker_ports = '0.0.0.0:22222->8080/tcp'
+        with patch.object(port_server.shutil, 'which', return_value='/usr/bin/docker'):
+            port_server.restore_commit(restore)
+        self.assertIn('ufw allow 22222/tcp', self.rules)
+        self.assertEqual(port_server.read_state(restore)['firewall_cleanup'], 'preserved_shared_or_changed_rule')
+
+    def test_restore_commit_requires_verified_login_on_restored_port(self):
+        restore = self.committed_source()
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+            with self.assertRaises(RuntimeError):
+                port_server.restore_commit(restore)
+        self.assertFalse(port_server.read_state(restore)['committed'])
+
+
+    def test_partial_restore_failure_recovers_current_port(self):
+        restore = self.committed_source()
+        real = port_server.restore_files
+        calls = []
+        def fail_once(files, active):
+            calls.append(True)
+            if len(calls) == 1:
+                c.write(port_server.MAIN, 'incomplete restore\n')
+                raise RuntimeError('simulated partial restore')
+            return real(files, active)
+        with patch.object(port_server, 'restore_files', side_effect=fail_once), \
+             patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}), \
+             self.assertRaisesRegex(RuntimeError, 'partial restore'):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        self.assertTrue(port_server.read_state(restore)['rolled_back'])
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22222\n')
+        self.assertNotIn('incomplete restore', port_server.MAIN.read_text())
+
+    def test_restore_refuses_old_port_now_used_by_another_service(self):
+        restore = self.committed_source()
+        with patch.object(port_server, 'listening_ports', return_value={22, 22222}), \
+             patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}), self.assertRaisesRegex(RuntimeError, 'занят'):
+            port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+        self.assertFalse((restore / 'ssh-port-state.json').exists())
+
+
+    def test_missing_or_corrupted_backup_digest_blocks_restore_without_changes(self):
+        restore = self.committed_source()
+        original = port_server.read_state(self.job)
+        for digest in [None, '0' * 64]:
+            state = dict(original)
+            if digest is None:
+                state.pop('backup_sha256')
+            else:
+                state['backup_sha256'] = digest
+            c.write(self.job / 'ssh-port-state.json', state)
+            with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}), \
+                 self.assertRaisesRegex(ValueError, 'Контрольная сумма'):
+                port_server.restore_prepare({'ssh_source_job': str(self.job)}, restore)
+            self.assertFalse((restore / 'ssh-port-state.json').exists())
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22222\n')
