@@ -74,6 +74,7 @@ test_client_json.py проверяет восемью тестами RU/BitTorre
 
 | Модуль | Назначение |
 | --- | --- |
+| [scripts/migration/tests/test_removal.py](../scripts/migration/tests/test_removal.py) | Локальный план удаления, владение, зависимости, shared-ресурсы, purge/stop и отсутствие применения |
 | [scripts/migration/tests/test_testing_ui.py](../scripts/migration/tests/test_testing_ui.py) | Все тесты в интерфейсе, команды, сетевое согласие, приватные результаты и полнота пакета |
 | [scripts/migration/tests/test_builds.py](../scripts/migration/tests/test_builds.py) | Каталог, сборки, зависимости, порты, preview, legacy roundtrip, единое меню/маршрутизация/параметры/resume, редактор/группы/фильтры/undo/non-TTY, секреты и упаковка |
 | [scripts/migration/tests/test_cleanup.py](../scripts/migration/tests/test_cleanup.py) | План очистки, резервирование перед удалением, ограничение целей |

@@ -328,7 +328,23 @@ def main():
     parser.add_argument('--preview-build', choices=['main', 'full', 'custom'], help='локальный предварительный план; без установки')
     parser.add_argument('--preview-topology', choices=['single', 'relay'], help='топология только для предварительного плана')
     parser.add_argument('--preview-components', help='ID компонентов через запятую, только custom')
+    parser.add_argument('--preview-removal', type=Path, help='локальный план удаления по приватной инвентаризации; без применения')
+    parser.add_argument('--removal-scope', choices=['selected', 'all'])
+    parser.add_argument('--removal-components', help='node:id через запятую')
+    parser.add_argument('--removal-action', choices=['stop', 'remove', 'purge'])
+    parser.add_argument('--removal-nodes', choices=['primary', 'relay', 'both'])
     args = parser.parse_args()
+    if args.preview_removal is not None:
+        if args.configure_build or args.preview_request is not None or args.preview_build or args.preview_topology or args.preview_components is not None or args.check or args.resume or args.options or args.low_memory:
+            raise ValueError('План удаления нельзя совмещать с другими режимами')
+        from vps_migration.cli.removal import preview_file
+        nodes = {'primary': ('primary',), 'relay': ('relay',), 'both': ('primary', 'relay')}[args.removal_nodes or 'both']
+        selected = args.removal_components.split(',') if args.removal_components is not None else None
+        result = preview_file(args.preview_removal, selected, args.removal_scope or 'selected', args.removal_action or 'remove', nodes)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    if any(value is not None for value in [args.removal_scope, args.removal_components, args.removal_action, args.removal_nodes]):
+        raise ValueError('Параметры удаления требуют --preview-removal')
     if args.configure_build:
         if args.preview_request is not None or args.preview_build or args.preview_topology or args.preview_components is not None or args.check or args.resume or args.options or args.low_memory:
             raise ValueError('Редактор сборки нельзя совмещать с другими режимами')

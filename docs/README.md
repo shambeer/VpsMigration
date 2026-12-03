@@ -10,7 +10,7 @@
 | Подготовка, установка, миграция и продолжение операции | [Руководство](../scripts/migration/README.md) |
 | Главное меню и разделы интерфейса | [Навигация](interface.md) |
 | Локальный preview сборок | [Каталог и ограничения](builds.md) |
-| Возможности и ограничения FR-01–47 | [Требования](functional-requirements.md) |
+| Возможности и ограничения FR-01–48 | [Требования](functional-requirements.md) |
 | Порты и приоритет Amnezia | [Карта портов](ports.md) |
 | Подписки, файлы и роли | [Выдача доступов](reports/verified-status-20261128.md) |
 | RU/BitTorrent direct, JSON и резерв | [Клиентские политики](upstream-configs-review.md) |
