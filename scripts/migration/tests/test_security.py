@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from vps_migration.core import common as c
-from vps_migration.server import relay, worker
+from vps_migration.server import relay, worker, ssh_port as port_server
 from vps_migration.server.selfsteal_features import substore, subscriptions
 from vps_migration.server.maintenance import apt as system_apt
 
@@ -250,3 +250,150 @@ class SecurityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SshPortChangeTests(unittest.TestCase):
+    def setUp(self):
+        runtime_root().mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=runtime_root())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.job = self.root / 'job'
+        self.job.mkdir()
+        for name in ['MAIN', 'INCLUDE', 'SOCKET', 'JAIL', 'PENDING']:
+            patcher = patch.object(port_server, name, self.root / name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        port_server.MAIN.write_text('Port 22\nPasswordAuthentication no\n')
+        environment_patch = patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22'})
+        environment_patch.start()
+        self.addCleanup(environment_patch.stop)
+        self.commands: list[list[str]] = []
+        self.fail_apply = False
+        self.socket_active = False
+        self.rules = ''
+        self.docker_ports = ''
+        def execute(args, **kwargs):
+            self.commands.append(args)
+            if args[:2] == ['env', 'LC_ALL=C']:
+                output = 'Status: active' if args[-1] == 'status' else self.rules
+            elif args[:2] == ['systemctl', 'show']:
+                output = 'process'
+            elif args[:2] == ['docker', 'ps']:
+                output = self.docker_ports
+            elif args[:2] == ['/usr/sbin/sshd', '-T']:
+                if port_server.INCLUDE.exists():
+                    output = port_server.INCLUDE.read_text().lower()
+                else:
+                    output = 'port 22\n'
+            elif args[:3] == ['systemctl', 'is-active', '--quiet']:
+                return SimpleNamespace(stdout=b'', returncode=0 if self.socket_active else 3)
+            else:
+                output = ''
+            if self.fail_apply and args == ['/usr/sbin/sshd', '-t'] and port_server.INCLUDE.exists():
+                raise RuntimeError('invalid config')
+            return SimpleNamespace(stdout=output.encode(), returncode=0)
+        command_patch = patch.object(c, 'run', side_effect=execute)
+        command_patch.start()
+        self.addCleanup(command_patch.stop)
+        def listening():
+            if port_server.INCLUDE.exists():
+                return {int(line.split()[1]) for line in port_server.INCLUDE.read_text().splitlines()}
+            return {22}
+        listening_patch = patch.object(port_server, 'listening_ports', side_effect=listening)
+        listening_patch.start()
+        self.addCleanup(listening_patch.stop)
+
+    def test_port_validation_rejects_reserved_boolean_and_command_input(self):
+        for value in [True, 22, 1023, 65536, '22222', '22222;reboot', None]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                port_server.validate_port(value)
+        self.assertEqual(port_server.validate_port(22222), 22222)
+        self.assertEqual(port_server.validate_port(65535), 65535)
+
+    def test_prepare_arms_rollback_before_firewall_and_retains_old_listener(self):
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        timer = next(i for i, args in enumerate(self.commands) if args[0] == 'systemd-run')
+        firewall = self.commands.index(['ufw', 'allow', '22222/tcp'])
+        self.assertLess(timer, firewall)
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22\nPort 22222\n')
+        self.assertIn('PasswordAuthentication no', port_server.MAIN.read_text())
+        self.assertNotIn('\nPort 22', port_server.MAIN.read_text())
+        self.assertEqual(port_server.JAIL.read_text(), '[sshd]\nport = 22,22222\n')
+
+    def test_apply_failure_restores_original_config_and_removes_added_rule(self):
+        self.fail_apply = True
+        with self.assertRaisesRegex(RuntimeError, 'invalid config'):
+            port_server.prepare({'ssh_new_port': 22222}, self.job)
+        self.assertEqual(port_server.MAIN.read_text(), 'Port 22\nPasswordAuthentication no\n')
+        self.assertFalse(port_server.INCLUDE.exists())
+        self.assertTrue(port_server.read_state(self.job)['rolled_back'])
+        self.assertIn(['ufw', '--force', 'delete', 'allow', '22222/tcp'], self.commands)
+
+    def test_existing_commented_firewall_rule_is_not_deleted_on_rollback(self):
+        self.rules = "ufw allow 22222/tcp comment 'existing rule'"
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        port_server.rollback(self.job)
+        self.assertFalse(any(args[:3] == ['ufw', '--force', 'delete'] for args in self.commands))
+
+    def test_commit_requires_fresh_connection_on_new_port(self):
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        with self.assertRaisesRegex(RuntimeError, 'новое SSH'):
+            port_server.commit(self.job)
+        self.assertFalse(port_server.read_state(self.job)['committed'])
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            with self.assertRaises(RuntimeError):
+                port_server.commit(self.job)
+            port_server.switch(self.job)
+            self.assertFalse(port_server.read_state(self.job)['committed'])
+            port_server.commit(self.job)
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22222\n')
+        self.assertTrue(port_server.read_state(self.job)['committed'])
+        self.assertFalse(port_server.PENDING.exists())
+        port_server.rollback(self.job)
+        self.assertEqual(port_server.INCLUDE.read_text(), 'Port 22222\n')
+
+    def test_socket_activation_sets_explicit_listeners_and_restores_dropin(self):
+        self.socket_active = True
+        port_server.SOCKET.write_text('[Socket]\nBacklog=128\n')
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        self.assertIn('ListenStream=\nListenStream=22\nListenStream=22222', port_server.SOCKET.read_text())
+        self.assertIn(['systemctl', 'restart', 'ssh.socket'], self.commands)
+        port_server.rollback(self.job)
+        self.assertEqual(port_server.SOCKET.read_text(), '[Socket]\nBacklog=128\n')
+
+    def test_parallel_or_repeated_job_and_container_port_conflict_fail_closed(self):
+        self.docker_ports = '0.0.0.0:22220-22225->8000-8005/tcp'
+        with patch.object(port_server.shutil, 'which', return_value='/usr/bin/docker'), self.assertRaisesRegex(ValueError, 'контейнером'):
+            port_server.prepare({'ssh_new_port': 22222}, self.job)
+        self.assertFalse(port_server.PENDING.exists())
+        self.docker_ports = ''
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        with self.assertRaises(RuntimeError):
+            port_server.prepare({'ssh_new_port': 22222}, self.job)
+        another = self.root / 'another'
+        another.mkdir()
+        with self.assertRaisesRegex(RuntimeError, 'незавершённая'):
+            port_server.prepare({'ssh_new_port': 22223}, another)
+
+    def test_match_block_ports_are_not_silently_removed(self):
+        content = 'Port 22\nMatch User test\n  AllowTcpForwarding no\n'
+        cleaned = port_server.clean_main(content)
+        self.assertNotIn('Port 22', cleaned)
+        self.assertIn('Match User test\n  AllowTcpForwarding no', cleaned)
+
+    def test_effective_extra_ports_abort_before_timer_or_mutation(self):
+        with patch.object(port_server, 'effective_ports', return_value={22, 2222}), self.assertRaises(RuntimeError):
+            port_server.prepare({'ssh_new_port': 22222}, self.job)
+        self.assertFalse(any(args[0] == 'systemd-run' for args in self.commands))
+        self.assertFalse(port_server.PENDING.exists())
+
+
+    def test_failed_confirmation_after_switch_still_allows_timer_rollback(self):
+        port_server.prepare({'ssh_new_port': 22222}, self.job)
+        with patch.dict(os.environ, {'SSH_CONNECTION': '203.0.113.1 51000 203.0.113.2 22222'}):
+            port_server.switch(self.job)
+        self.assertFalse(port_server.read_state(self.job)['committed'])
+        port_server.rollback(self.job)
+        self.assertEqual(port_server.MAIN.read_text(), 'Port 22\nPasswordAuthentication no\n')
+        self.assertTrue(port_server.read_state(self.job)['rolled_back'])

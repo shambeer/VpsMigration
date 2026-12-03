@@ -844,6 +844,7 @@ def verify_and_export(request, job):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['preflight', 'backup', 'deploy', 'harden', 'commit-ssh', 'rollback-ssh',
+                                          'ssh-port-prepare', 'ssh-port-switch', 'ssh-port-commit', 'ssh-port-rollback',
                                           'relay-preflight', 'relay', 'packages-plan', 'maintenance-plan',
                                           'cleanup-preview', 'maintenance-apply', 'maintenance-check', 'maintenance-reboot'])
     parser.add_argument('--job', type=Path, required=True)
@@ -862,6 +863,20 @@ def main():
             fcntl.flock(operation_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError('На сервере уже выполняется другая операция миграции') from None
+    if arguments.action in ['ssh-port-prepare', 'ssh-port-switch', 'ssh-port-commit', 'ssh-port-rollback']:
+        import fcntl
+        from vps_migration.server import ssh_port
+        with Path('/run/lock/vps-ssh-port.lock').open('a') as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            if arguments.action == 'ssh-port-prepare':
+                ssh_port.prepare(json.loads((job / 'request.json').read_text()), job)
+            elif arguments.action == 'ssh-port-switch':
+                ssh_port.switch(job)
+            elif arguments.action == 'ssh-port-commit':
+                ssh_port.commit(job)
+            else:
+                ssh_port.rollback(job)
+        return
     if arguments.action in ['rollback-ssh', 'commit-ssh', 'harden']:
         import fcntl
         with (job / 'security.lock').open('a') as lock:

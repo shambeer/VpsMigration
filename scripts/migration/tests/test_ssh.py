@@ -1,6 +1,7 @@
 from support import runtime_root
 import hashlib
 import io
+import contextlib
 from pathlib import Path
 import subprocess
 import sys
@@ -202,3 +203,85 @@ class SshTransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SshPortInterfaceTests(unittest.TestCase):
+    def setUp(self):
+        runtime_root().mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=runtime_root())
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.key = self.root / 'key'
+        self.key.write_text('FAKE_TEST_KEY')
+
+    def test_public_host_keys_are_bound_to_new_endpoint_without_tofu(self):
+        from vps_migration.cli.ssh_port import known_hosts_text
+        result = known_hosts_text('8.8.8.8', 22222, 'ssh-ed25519 QUJD comment\n')
+        self.assertEqual(result, '[8.8.8.8]:22222 ssh-ed25519 QUJD\n')
+        for value in ['', 'unknown QUJD', 'ssh-ed25519 QUJD;reboot']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                known_hosts_text('8.8.8.8', 22222, value)
+
+    def test_cancel_does_not_prepare_upload_or_change_server(self):
+        from vps_migration.cli.ssh_port import run_port_change
+        host = SimpleNamespace(port=22, address='8.8.8.8')
+        with patch.object(wizard, 'connection', return_value=host), patch.object(wizard, 'prepare') as prepare, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(run_port_change(read=lambda question, default=None: '0'))
+        prepare.assert_not_called()
+
+    def test_new_port_is_verified_before_commit_and_results_are_saved(self):
+        from unittest.mock import Mock
+        from vps_migration.cli.ssh_port import run_port_change
+        host = Mock(address='8.8.8.8', port=22, key=self.key, options=[])
+        host.ssh.return_value = b'ssh-ed25519 QUJD test\n'
+        new = Mock(options=[])
+        new.ssh.return_value = b'0\n'
+        events = []
+        def execute(connection, job, action):
+            if action == 'ssh-port-switch':
+                self.assertEqual(new.ssh.call_count, 1)
+                self.assertIs(connection, new)
+            if action == 'ssh-port-commit':
+                self.assertEqual(new.ssh.call_count, 2)
+                self.assertIs(connection, new)
+            events.append(action)
+        def read(question, default=None):
+            if question.startswith('Новый'):
+                self.assertEqual(default, '22222')
+                return '23456'
+            return 'SSH 8.8.8.8'
+        with patch.object(wizard, 'connection', return_value=host), patch.object(wizard, 'Connection', return_value=new) as factory, \
+             patch.object(wizard, 'choose_output_directory', return_value=self.root), \
+             patch.object(wizard, 'prepare', return_value='/root/vps-transfer/test') as prepare, \
+             patch.object(wizard, 'action_command', side_effect=execute), contextlib.redirect_stdout(io.StringIO()):
+            result = run_port_change(read=read)
+        self.assertTrue(result['confirmed'])
+        factory.assert_called_once_with(host.address, 23456, self.key)
+        self.assertEqual(prepare.call_args.args[1]['ssh_new_port'], 23456)
+        self.assertEqual(events, ['ssh-port-prepare', 'ssh-port-switch', 'ssh-port-commit'])
+        self.assertEqual(new.options[:2], ['-o', 'StrictHostKeyChecking=yes'])
+        self.assertEqual(new.ssh.call_count, 2)
+        self.assertTrue((self.root / 'ssh-connect.txt').is_file())
+
+    def test_failed_new_login_never_commits_or_claims_success(self):
+        from unittest.mock import Mock
+        from vps_migration.cli.ssh_port import run_port_change
+        host = Mock(address='8.8.8.8', port=22, key=self.key, options=[])
+        host.ssh.return_value = b'ssh-ed25519 QUJD test\n'
+        new = Mock(options=[])
+        new.ssh.side_effect = RuntimeError('unreachable')
+        def read(question, default=None):
+            return '22222' if question.startswith('Новый') else 'SSH 8.8.8.8'
+        with patch.object(wizard, 'connection', return_value=host), patch.object(wizard, 'Connection', return_value=new), \
+             patch.object(wizard, 'choose_output_directory', return_value=self.root), \
+             patch.object(wizard, 'prepare', return_value='/root/vps-transfer/test'), \
+             patch.object(wizard, 'action_command') as execute, contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            run_port_change(read=read)
+        self.assertEqual([call.args[2] for call in execute.call_args_list], ['ssh-port-prepare'])
+        self.assertFalse((self.root / 'ssh-connect.txt').exists())
+
+    def test_port_modules_are_in_remote_and_local_payloads(self):
+        from vps_migration.packaging.portable import SERVER_FILES, LOCAL_FILES
+        self.assertIn('vps_migration/server/ssh_port.py', SERVER_FILES)
+        self.assertIn('vps_migration/cli/ssh_port.py', LOCAL_FILES)
